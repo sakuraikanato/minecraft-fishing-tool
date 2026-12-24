@@ -4,13 +4,25 @@ use windows_sys::Win32::Globalization::{NormalizationKC, NormalizeString};
 
 struct Profile {
     text: &'static str,
-    projection: &'static [u8],
+    projection: Vec<u8>,
 }
 
 type Profiles = BTreeMap<(usize, usize), Vec<Profile>>;
 
-// scripts/font_profiles.py stores three vertical bands per column and one
-// total per row. Only equal-sized templates can match a given subtitle.
+// GUI scaling can round the gap between glyphs differently. Compare only
+// ink-bearing columns, retaining their order, all three bands and row totals.
+fn compact<T: Copy + Default + PartialEq>(projection: &[T], width: usize) -> Vec<T> {
+    let (columns, rows) = projection.split_at(width * 3);
+    let mut bins = Vec::with_capacity(projection.len());
+    for column in columns.as_chunks::<3>().0 {
+        if *column != [T::default(); 3] {
+            bins.extend_from_slice(column);
+        }
+    }
+    bins.extend_from_slice(rows);
+    bins
+}
+
 fn index_profiles(mut data: &'static [u8]) -> Option<Profiles> {
     let mut profiles = Profiles::new();
     let mut present = [false; DEFAULTS.len()];
@@ -23,10 +35,16 @@ fn index_profiles(mut data: &'static [u8]) -> Option<Profiles> {
             return None;
         }
         let (projection, next) = rest.split_at_checked(3 * width + height)?;
-        profiles.entry((width, height)).or_default().push(Profile {
-            text: DEFAULTS.get(id)?,
-            projection,
-        });
+        let projection = compact(projection, width);
+        let ink_width = (projection.len() - height) / 3;
+        let text = *DEFAULTS.get(id)?;
+        let group = profiles.entry((ink_width, height)).or_default();
+        if !group
+            .iter()
+            .any(|p| p.text == text && p.projection == projection)
+        {
+            group.push(Profile { text, projection });
+        }
         present[id] = true;
         data = next;
     }
@@ -35,7 +53,6 @@ fn index_profiles(mut data: &'static [u8]) -> Option<Profiles> {
 
 fn known_caption(profiles: &Profiles, line: &Line) -> Option<&'static str> {
     let (w, h) = (line.width, line.height);
-    let candidates = profiles.get(&(w, h))?;
     let mut features = vec![0usize; 3 * w + h];
     for y in 0..h {
         let band = ((y + 1) * 3 - 1) / h;
@@ -46,13 +63,15 @@ fn known_caption(profiles: &Profiles, line: &Line) -> Option<&'static str> {
             }
         }
     }
+    let features = compact(&features, w);
+    let candidates = profiles.get(&((features.len() - h) / 3, h))?;
     let ink: usize = features.iter().sum();
     let mut best = None;
     let mut difference = ink / 12;
     for profile in candidates {
         let delta = features
             .iter()
-            .zip(profile.projection)
+            .zip(&profile.projection)
             .map(|(a, b)| a.abs_diff(*b as usize))
             .sum::<usize>();
         if delta < difference {
@@ -274,6 +293,26 @@ pub mod tests {
         let hits = rules.check(&normalize(&words[0]));
         assert_eq!(fishing.observe(450, 450, hits), Action::None);
         assert_eq!(fishing.state, State::Waiting, "{words:?}");
+    }
+
+    #[test]
+    fn standard_captions_survive_spacing_changes_and_damaged_strokes() {
+        let mut engine = Ocr::new().unwrap();
+        for label in DEFAULTS {
+            let mut image = sample(label);
+            // Fixture advances are not rounded to the game's GUI grid.
+            // Knock out a pixel in each of several different glyphs so
+            // character-by-character lookup alone cannot recognize the line.
+            let width = image.width;
+            for start in [10, 28, 42, 56] {
+                let pos = (17..31)
+                    .flat_map(|y| (start..start + 7).map(move |x| (y * width + x) * 4))
+                    .find(|&p| image.pixels[p] == 255 && image.pixels[p + width * 4] == 255)
+                    .unwrap();
+                image.pixels[pos..pos + 4].fill(0);
+            }
+            assert_eq!(engine.read(&image, 0, 1).unwrap(), [label]);
+        }
     }
 
     #[test]
