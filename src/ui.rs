@@ -971,7 +971,12 @@ fn create() -> HWND {
         CreateWindowExW(
             0,
             CLASS,
-            w!("Minecraft Fishing Tool  ・  Java Edition"),
+            wide(concat!(
+                "Minecraft Fishing Tool v",
+                env!("CARGO_PKG_VERSION"),
+                "  ・  Java Edition"
+            ))
+            .as_ptr(),
             STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -990,7 +995,8 @@ pub fn check_startup() -> bool {
         return false;
     }
     let app = App::new(h, true);
-    let ok = app.read() == Settings::default()
+    let ok = text(h).contains(env!("CARGO_PKG_VERSION"))
+        && app.read() == Settings::default()
         && !app.ctl.active()
         && unsafe { IsWindowVisible(h) == 0 && IsWindowEnabled(control(h, START)) == 0 };
     drop(app);
