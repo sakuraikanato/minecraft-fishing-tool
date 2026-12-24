@@ -69,6 +69,24 @@ impl Controller {
     pub fn active(&self) -> bool {
         self.machine.state != State::Idle
     }
+    pub fn preview_status(&self) -> &'static str {
+        if self.monitor.is_none() {
+            return "";
+        }
+        let Some(reading) = &self.picture else {
+            return "映像待ち";
+        };
+        if now().saturating_sub(reading.frame.at) > 500 {
+            return "映像停止・再検索してください";
+        }
+        if reading.frame.full {
+            return "範囲調整中";
+        }
+        if reading.words.is_empty() {
+            return "映像受信中・文字未検出";
+        }
+        "文字を検出"
+    }
     pub fn select(&mut self, target: Target, settings: Settings) {
         *self = Self::default();
         self.set_rules(&settings);
@@ -163,7 +181,7 @@ impl Controller {
         // readings from the new generation can trigger an action.
         if at <= self.started_at {
             if now().saturating_sub(self.started_at) > 1500 {
-                return Err("映像を取得できません。対象を再選択してください。");
+                return Err("映像を取得できません。ウィンドウ表示にして再検索してください。");
             }
         } else if now().saturating_sub(at) > 500 {
             return Err("映像が500ミリ秒以上停止しました。");
@@ -255,13 +273,22 @@ impl Controller {
                     .as_ref()
                     .unwrap()
                     .send(self.settings.key, self.size)?;
+                let next = if self.machine.state == State::Delay {
+                    "回収操作を送信しました。投げ直しを待ちます。"
+                } else {
+                    "投げ直しを送信しました。投げ字幕を確認します。"
+                };
                 self.notice = format!(
-                    "{}   {} を送信 ・ 字幕で確認します。",
+                    "{}   {} ・ {next}",
                     timestamp(),
                     key_label(self.settings.key)
                 );
             }
             Action::Stop(s) => return Err(s.into()),
+            Action::None if self.machine.state == State::FirstCast => {
+                self.notice =
+                    "投げが認識されないときは停止し、範囲調整で字幕全体を囲んでください。".into()
+            }
             Action::None if self.machine.state == State::Waiting => {
                 self.notice = "手動で持ち替える前に停止してください。".into()
             }

@@ -417,12 +417,13 @@ impl App {
             self.history = log;
         }
         let caption = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.ctl.notice,
             self.ctl.machine.state.label(),
             self.ctl.machine.cycles,
             self.ctl.validation.as_deref().unwrap_or(""),
             self.location(),
+            self.ctl.preview_status(),
             self.hotkey,
             self.options.stop,
             self.options.use_regex
@@ -703,6 +704,7 @@ impl App {
             },
         );
         if !self.ctl.adjusting {
+            label(150, 109, 220, 30, 0, muted, self.ctl.preview_status());
             label(374, 109, 80, 30, 1, ink, "認識履歴");
             label(454, 109, 122, 30, 0, muted, "◇ 候補   ◆ 確定");
         }
@@ -717,6 +719,10 @@ impl App {
             bmi.bmiHeader.biWidth = img.width as i32;
             bmi.bmiHeader.biHeight = -(img.height as i32);
             unsafe {
+                // Preserve thin strokes in the scaled preview. OCR always uses
+                // the original, unscaled BGRA pixels.
+                SetStretchBltMode(dc, HALFTONE);
+                SetBrushOrgEx(dc, 0, 0, null_mut());
                 StretchDIBits(
                     dc,
                     r.left,
@@ -780,7 +786,7 @@ impl App {
                 32,
                 0,
                 ink,
-                "枠を離すと適用されます。小さすぎる範囲は無視します。",
+                "手動で投げて字幕の位置を確認し、複数行が入るように囲んでください。離すと適用します。",
             );
             return;
         }
@@ -1025,6 +1031,47 @@ mod tests {
         ocr::{Ocr, tests::sample},
     };
     use minecraft_fishing_tool::{fishing::State, subtitle::DEFAULTS};
+    #[test]
+    fn range_preview_updates_without_ocr_or_keys_and_reports_stale_video() {
+        let h = create();
+        assert!(!h.is_null());
+        let mut app = App::new(h, true);
+        app.ctl = Controller::fixture(Target::fixture(h));
+        let mut engine = Ocr::new().unwrap();
+        let mut feed = |app: &mut App, t, caption| {
+            TEST_TIME.set(Some(t));
+            app.ctl
+                .monitor
+                .as_ref()
+                .unwrap()
+                .inject(&mut engine, sample(caption), 0);
+            app.timer();
+        };
+        app.command(ADJUST, BN_CLICKED);
+        assert!(app.ctl.adjusting);
+        feed(&mut app, 2000, "");
+        feed(&mut app, 2125, DEFAULTS[0]);
+        let frame = &app.ctl.picture.as_ref().unwrap().frame;
+        assert!(frame.full);
+        assert_eq!(frame.at, 2125);
+        assert!(!frame.image.lines().is_empty());
+        assert!(app.history.is_empty());
+        assert!(!app.ctl.active());
+        app.command(ADJUST, BN_CLICKED);
+        feed(&mut app, 2250, "");
+        assert!(app.ctl.preview_status().contains("文字未検出"));
+        feed(&mut app, 2300, DEFAULTS[0]);
+        assert!(app.ctl.preview_status().contains("文字を検出"));
+        assert!(app.history.contains("◇ 投げ"));
+        TEST_TIME.set(Some(2801));
+        assert!(app.ctl.preview_status().contains("映像停止"));
+        TEST_TIME.set(None);
+        drop(app);
+        unsafe {
+            DestroyWindow(h);
+        }
+    }
+
     #[test]
     fn direct_start_with_regex_ocr_recast_and_stop() {
         let h = create();

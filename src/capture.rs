@@ -261,6 +261,16 @@ pub struct Reading {
     pub frame: Frame,
     pub words: Vec<String>,
 }
+impl Reading {
+    fn from_frame(engine: &mut Ocr, frame: Frame) -> Result<Self, String> {
+        let words = if frame.full {
+            Vec::new()
+        } else {
+            engine.read(&frame.image, frame.generation, frame.at)?
+        };
+        Ok(Self { frame, words })
+    }
+}
 struct Pipeline {
     config: Config,
     running: bool,
@@ -313,18 +323,15 @@ impl Monitor {
     pub fn inject(&self, engine: &mut Ocr, image: Image, age: u64) {
         let mut p = self.shared.0.lock().unwrap();
         let generation = p.config.generation;
-        let words = engine.read(&image, generation, now()).unwrap();
         let at = now().saturating_sub(age);
         p.last = at;
-        p.newest = Some(Reading {
-            frame: Frame {
-                at,
-                generation,
-                image,
-                full: false,
-            },
-            words,
-        });
+        let frame = Frame {
+            at,
+            generation,
+            image,
+            full: p.config.full,
+        };
+        p.newest = Some(Reading::from_frame(engine, frame).unwrap());
     }
     pub fn open(target: Target, region: Region, interval_ms: u64) -> Self {
         let shared = Arc::new((
@@ -346,7 +353,6 @@ impl Monitor {
         let capture = launch(&shared, move |pipe| {
             let mut cam =
                 Camera::open(&target).map_err(|e| format!("映像取得に失敗しました。{e}"))?;
-            let mut full_done = None;
             loop {
                 let cfg = {
                     let p = pipe.0.lock().unwrap();
@@ -355,22 +361,21 @@ impl Monitor {
                     }
                     p.config
                 };
-                if full_done != Some(cfg.generation)
-                    && let Some(frame) = cam
-                        .grab(&target, cfg)
-                        .map_err(|e| format!("映像停止 ・ {e}"))?
+                if let Some(frame) = cam
+                    .grab(&target, cfg)
+                    .map_err(|e| format!("映像停止 ・ {e}"))?
                 {
                     let mut p = pipe.0.lock().unwrap();
                     if p.config.generation == frame.generation && frame.at > p.last {
                         p.last = frame.at;
-                        if frame.full {
-                            full_done = Some(cfg.generation)
-                        }
                         p.pending = Some(frame);
                         pipe.1.notify_one();
                     }
                 }
-                thread::sleep(Duration::from_millis(cfg.interval_ms));
+                // Region selection needs a live picture so the user can cast
+                // after opening it. Limit full-window readback to eight FPS.
+                let interval = if cfg.full { 125 } else { cfg.interval_ms };
+                thread::sleep(Duration::from_millis(interval));
             }
             Ok(())
         });
@@ -388,14 +393,10 @@ impl Monitor {
                     }
                     p.pending.take().unwrap()
                 };
-                let words = if frame.full {
-                    Vec::new()
-                } else {
-                    engine.read(&frame.image, frame.generation, frame.at)?
-                };
+                let reading = Reading::from_frame(&mut engine, frame)?;
                 let mut p = pipe.0.lock().unwrap();
-                if frame.generation == p.config.generation {
-                    p.newest = Some(Reading { frame, words })
+                if reading.frame.generation == p.config.generation {
+                    p.newest = Some(reading)
                 }
             }
             Ok(())
