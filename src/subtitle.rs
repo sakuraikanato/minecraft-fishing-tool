@@ -31,113 +31,168 @@ pub struct Image {
 const MAX_LINES: usize = 64;
 
 impl Image {
-    fn white(&self, x: usize, y: usize) -> bool {
-        let i = (self.width * y + x) * 4;
-        let [b, g, r] = [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]];
-        let low = b.min(g).min(r);
-        low >= 146 && b.max(g).max(r) - low <= 20
-    }
     pub fn lines(&self) -> Vec<Line> {
-        let (w, h) = (self.width, self.height);
-        let mut result = Vec::new();
-        // Subtitle boxes have a common right margin. Ignore isolated highlights.
-        let mut counts = vec![0usize; h];
-        for (y, n) in counts.iter_mut().enumerate() {
-            *n = (0..w).filter(|&x| self.white(x, y)).count();
+        // Subtitle text has a flat tint that fades over time. Separate light
+        // gray scenery from fresh white text, and keep faded neutral text.
+        const BRIGHT: u8 = 1;
+        const GRAY: u8 = 2;
+        const DIM: u8 = 4;
+        let w = self.width;
+        if w == 0 {
+            return Vec::new();
         }
-        let mut y = h;
-        while y > 0 && result.len() < MAX_LINES {
-            if counts[y - 1] == 0 {
-                y -= 1;
-                continue;
+        let mut mask = Vec::with_capacity(w * self.height);
+        let mut rows = vec![0u8; self.height];
+        for (row, flags) in self.pixels.chunks_exact(w * 4).zip(&mut rows) {
+            for &[b, g, r, _] in row.as_chunks::<4>().0 {
+                let low = b.min(g).min(r);
+                let chroma = b.max(g).max(r) - low;
+                let tone = match low {
+                    210.. if chroma <= 20 => BRIGHT,
+                    146.. if chroma <= 20 => GRAY,
+                    100.. if chroma <= 2 => DIM,
+                    _ => 0,
+                };
+                mask.push(tone);
+                *flags |= tone;
             }
-            let end = y;
-            while y > 0 && counts[y - 1] != 0 {
-                y -= 1
-            }
-            let top = y;
-            let height = end - top;
-            if !(6..=180).contains(&height) {
-                continue;
-            }
-            let mut cols = vec![0usize; w];
-            for (x, n) in cols.iter_mut().enumerate() {
-                *n = (top..end).filter(|&row| self.white(x, row)).count()
-            }
-            let Some(mut right) = cols.iter().rposition(|c| *c > 0).map(|x| x + 1) else {
-                continue;
-            };
-            let mut left = right - 1;
-            let mut blank = 0;
-            for x in (0..right).rev() {
-                if cols[x] > 0 {
-                    left = x;
-                    blank = 0
-                } else {
-                    blank += 1;
-                    if blank > height * 3 / 2 {
-                        break;
+        }
+        let mut result = Vec::new();
+        let mut columns = vec![0u8; w];
+        'tones: for tone in [BRIGHT, GRAY, DIM] {
+            for band in spans(rows.len(), 0, |y| rows[y] & tone != 0) {
+                if band.len() < 6 {
+                    continue;
+                }
+                let strip = &mask[band.start * w..band.end * w];
+                columns.fill(0);
+                for row in strip.chunks_exact(w) {
+                    for (col, &pixel) in columns.iter_mut().zip(row) {
+                        *col |= pixel;
                     }
                 }
-            }
-            // A direction marker is significantly shorter than a Japanese glyph.
-            for from_right in [true, false] {
-                let mut gap = 0;
-                for n in 0..height.min(right - left) {
-                    let x = if from_right { right - 1 - n } else { left + n };
-                    if cols[x] == 0 {
-                        gap += 1
-                    } else {
-                        gap = 0
+                // Distant UI elements may overlap in Y. Split at gutters wider
+                // than the spacing between glyphs, then find local row bounds.
+                let gap = (band.len() * 3 / 2).min(18);
+                for group in spans(w, gap, |x| columns[x] & tone != 0) {
+                    if group.len() < 2 {
+                        continue;
                     }
-                    if gap >= usize::max(2, height / 4) {
-                        let (a, b) = if from_right {
-                            (x + 1, right)
-                        } else {
-                            (left, x)
-                        };
-                        let occupied = (top..end)
-                            .filter(|&r| (a..b).any(|c| self.white(c, r)))
-                            .count();
-                        if (b - a) * 2 <= height && occupied * 4 <= height * 3 {
-                            if from_right {
-                                right = x;
-                                while right > left && cols[right - 1] == 0 {
-                                    right -= 1
-                                }
-                            } else {
-                                left = x + 1;
-                                while left < right && cols[left] == 0 {
-                                    left += 1
-                                }
+                    let occupied =
+                        |r: usize| strip[r * w + group.start..r * w + group.end].contains(&tone);
+                    for local in spans(band.len(), 0, occupied) {
+                        if !(6..=180).contains(&local.len()) {
+                            continue;
+                        }
+                        let pixels = &strip[local.start * w..local.end * w];
+                        if let Some(line) = Line::extract(pixels, w, group.start, group.end, tone) {
+                            result.push((band.start + local.end, line));
+                            if result.len() == MAX_LINES {
+                                break 'tones;
                             }
                         }
-                        break;
                     }
                 }
             }
-            let width = right - left;
-            let n = cols[left..right].iter().sum::<usize>();
-            if width * 3 < height
-                || width > height * 50
-                || n * 25 < width * height
-                || n * 10 > width * height * 7
-            {
-                continue;
+        }
+        result.sort_by_key(|(bottom, _)| std::cmp::Reverse(*bottom));
+        result.into_iter().map(|(_, line)| line).collect()
+    }
+}
+
+// Visit nonempty spans from the bottom or right. Short gaps inside a group
+// belong to the group, but never include trailing whitespace in a span.
+fn spans(
+    mut end: usize,
+    gap: usize,
+    occupied: impl Fn(usize) -> bool,
+) -> impl Iterator<Item = std::ops::Range<usize>> {
+    std::iter::from_fn(move || {
+        while end > 0 && !occupied(end - 1) {
+            end -= 1;
+        }
+        if end == 0 {
+            return None;
+        }
+        let right = end;
+        end -= 1;
+        let mut left = end;
+        while end > 0 && left - end <= gap {
+            end -= 1;
+            if occupied(end) {
+                left = end;
             }
-            let mut data = Vec::with_capacity(width * height);
-            for row in top..end {
-                for x in left..right {
-                    data.push(if self.white(x, row) { 0 } else { 255 })
+        }
+        Some(left..right)
+    })
+}
+
+impl Line {
+    fn extract(band: &[u8], stride: usize, start: usize, end: usize, tone: u8) -> Option<Self> {
+        let height = band.len() / stride;
+        let mut cols = vec![0usize; end - start];
+        for row in band.chunks_exact(stride) {
+            for (count, &px) in cols.iter_mut().zip(&row[start..end]) {
+                *count += usize::from(px == tone);
+            }
+        }
+        let mut left = cols.iter().position(|&n| n > 0)?;
+        let mut right = cols.iter().rposition(|&n| n > 0)? + 1;
+        let white = |row: usize, x: usize| band[row * stride + start + x] == tone;
+        // A direction marker is significantly shorter than a Japanese glyph.
+        for from_right in [true, false] {
+            let mut gap = 0;
+            for n in 0..height.min(right - left) {
+                let x = if from_right { right - 1 - n } else { left + n };
+                if cols[x] == 0 {
+                    gap += 1
+                } else {
+                    gap = 0
+                }
+                if gap >= usize::max(2, height / 4) {
+                    let (a, b) = if from_right {
+                        (x + 1, right)
+                    } else {
+                        (left, x)
+                    };
+                    let occupied = (0..height).filter(|&r| (a..b).any(|c| white(r, c))).count();
+                    if (b - a) * 2 <= height && occupied * 4 <= height * 3 {
+                        if from_right {
+                            right = x;
+                            while right > left && cols[right - 1] == 0 {
+                                right -= 1
+                            }
+                        } else {
+                            left = x + 1;
+                            while left < right && cols[left] == 0 {
+                                left += 1
+                            }
+                        }
+                    }
+                    break;
                 }
             }
-            result.push(Line {
-                width,
-                height,
-                data,
-            });
         }
-        result
+        let width = right - left;
+        let n = cols[left..right].iter().sum::<usize>();
+        if width * 3 < height
+            || width > height * 50
+            || n * 25 < width * height
+            || n * 10 > width * height * 7
+        {
+            return None;
+        }
+        let mut data = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for x in left..right {
+                data.push(if white(row, x) { 0 } else { 255 })
+            }
+        }
+        Some(Self {
+            width,
+            height,
+            data,
+        })
     }
 }
 #[derive(Debug, Clone, PartialEq)]

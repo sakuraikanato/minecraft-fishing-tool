@@ -214,6 +214,49 @@ pub mod tests {
         assert!(index_profiles(&[0, 1, 1, 0, 1, 0, 0, 1]).is_none());
     }
     #[test]
+    fn cast_next_to_unrelated_white_hud() {
+        let mut engine = Ocr::new().unwrap();
+        let mut image = sample(DEFAULTS[0]);
+        // A small HUD block shares some rows with the caption, and a vertical
+        // highlight spans the entire height of the capture.
+        for y in 18..29 {
+            let p = (y * image.width + 410) * 4;
+            image.pixels[p..p + 32].fill(255);
+        }
+        assert!(
+            engine
+                .read(&image, 0, 0)
+                .unwrap()
+                .iter()
+                .any(|s| s == DEFAULTS[0])
+        );
+        for y in 0..image.height {
+            let p = (y * image.width + 260) * 4;
+            image.pixels[p..p + 12].fill(255);
+        }
+        assert!(
+            engine
+                .read(&image, 0, 50)
+                .unwrap()
+                .iter()
+                .any(|s| s == DEFAULTS[0])
+        );
+    }
+
+    #[test]
+    fn dim_caption_and_light_gray_scenery() {
+        let mut engine = Ocr::new().unwrap();
+        for (ink, background) in [(125, 30), (246, 164)] {
+            let mut image = sample(DEFAULTS[0]);
+            for pixel in image.pixels.as_chunks_mut::<4>().0 {
+                let tone = if pixel[0] > 0 { ink } else { background };
+                pixel[..3].fill(tone);
+            }
+            assert_eq!(engine.read(&image, 0, 0).unwrap(), [DEFAULTS[0]]);
+        }
+    }
+
+    #[test]
     fn independent_glyphs() {
         let mut engine = Ocr::new().unwrap();
         for label in EXTRA {
