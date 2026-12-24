@@ -147,13 +147,24 @@ impl Fishing {
             return Action::None;
         }
         self.last = at;
-        let immediate: [bool; 4] = std::array::from_fn(|i| match self.state {
-            FirstCast | Recast => i == CAST,
-            Waiting => i == BITE,
-            _ => false,
+        // Check the previous absence before see() clears it. At a 300 ms
+        // capture interval the first eligible frame can already show the cast.
+        if self.state == Clearing
+            && lines == [true, false, false, false]
+            && self.edges.iter().all(|edge| edge.clear(at))
+        {
+            self.transition(FirstCast, now);
+        }
+        let [cast, bite, reel, broken] = std::array::from_fn(|i| {
+            let expected = match self.state {
+                FirstCast | Recast => i == CAST,
+                Waiting => i == BITE,
+                _ => false,
+            };
+            // A single break candidate suppresses this frame. A still-visible
+            // cast must be eligible again while we are waiting for it.
+            self.edges[i].see(lines[i], at, i == BITE || expected, expected)
         });
-        let [cast, bite, reel, broken] =
-            std::array::from_fn(|i| self.edges[i].see(lines[i], at, i == BITE, immediate[i]));
         if broken {
             return self.stop("アイテム破損の可能性があります。竿を確認してください。");
         }
@@ -331,6 +342,49 @@ mod tests {
         assert_eq!(f.state, State::Waiting);
         assert_eq!(step(&mut f, 2200, HIT), Action::None);
         assert_eq!(step(&mut f, 2300, HIT), Action::Use);
+    }
+    #[test]
+    fn cast_on_first_frame_after_clear_interval_is_not_lost() {
+        let mut f = Fishing::begin(0, 800);
+        for t in [15, 180, 280] {
+            assert_eq!(step(&mut f, t, EMPTY), Action::None);
+        }
+        assert_eq!(step(&mut f, 330, THROW), Action::None);
+        assert_eq!(f.state, State::Waiting);
+        assert_eq!(step(&mut f, 390, THROW), Action::None);
+        assert_eq!(f.state, State::Waiting);
+    }
+    #[test]
+    fn existing_cast_at_start_and_short_dropouts_do_not_arm() {
+        let mut f = Fishing::begin(0, 800);
+        for (t, flags) in [
+            (5, THROW),
+            (60, THROW),
+            (200, EMPTY),
+            (410, THROW),
+            (480, THROW),
+        ] {
+            assert_eq!(step(&mut f, t, flags), Action::None);
+            assert_eq!(f.state, State::Clearing);
+        }
+    }
+    #[test]
+    fn transient_break_candidate_does_not_consume_a_cast() {
+        let mut f = Fishing::begin(0, 800);
+        for t in [5, 305] {
+            step(&mut f, t, EMPTY);
+        }
+        let ambiguous = [true, false, false, true];
+        assert_eq!(step(&mut f, 400, ambiguous), Action::None);
+        assert_eq!(f.state, State::FirstCast);
+        assert_eq!(step(&mut f, 450, THROW), Action::None);
+        assert_eq!(f.state, State::Waiting);
+
+        let mut f = after_bite_input();
+        assert_eq!(step(&mut f, 1900, EMPTY), Action::Use);
+        assert_eq!(step(&mut f, 2000, ambiguous), Action::None);
+        assert!(matches!(step(&mut f, 2050, ambiguous), Action::Stop(_)));
+        assert_eq!(f.cycles, 0);
     }
     #[test]
     fn wanted_event_completes_on_first_recognized_frame() {
