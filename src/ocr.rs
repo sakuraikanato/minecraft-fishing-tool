@@ -257,6 +257,26 @@ pub mod tests {
     }
 
     #[test]
+    fn clipped_cast_reaches_the_fishing_state_machine() {
+        use minecraft_fishing_tool::fishing::{Action, CAST, Fishing, State};
+        let mut image = sample(DEFAULTS[CAST]);
+        // Clip the left part of the first character as with a tight capture box.
+        for row in image.pixels.chunks_exact_mut(image.width * 4) {
+            row[..16 * 4].fill(0);
+        }
+        let mut engine = Ocr::new().unwrap();
+        let words = engine.read(&image, 1, 450).unwrap();
+        let rules = crate::matching::Rules::compile("浮きが沈む", false).unwrap();
+        let mut fishing = Fishing::begin(0, 800);
+        for t in [10, 310] {
+            fishing.observe(t, t, [false; 4]);
+        }
+        let hits = rules.check(&normalize(&words[0]));
+        assert_eq!(fishing.observe(450, 450, hits), Action::None);
+        assert_eq!(fishing.state, State::Waiting, "{words:?}");
+    }
+
+    #[test]
     fn independent_glyphs() {
         let mut engine = Ocr::new().unwrap();
         for label in EXTRA {

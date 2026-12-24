@@ -27,6 +27,34 @@ pub struct Rules {
     bite: Rule,
 }
 
+// Only the three fixed eight-character captions may use error recovery.
+// Require the entire remaining line to match; a verb fragment is not a cast.
+fn automatic_match(text: &str, expected: &str) -> bool {
+    if text.contains(expected) {
+        return true;
+    }
+    let mut actual = text.chars();
+    let mut reference = expected.chars();
+    while let Some(want) = reference.next() {
+        let Some(got) = actual.next() else {
+            return reference.as_str().is_empty();
+        };
+        if got == want {
+            continue;
+        }
+        let tail = actual.as_str();
+        let rest = reference.as_str();
+        // One missing glyph, one extra unreadable run, or one substitution.
+        // Do not accept arbitrary verb changes such as 投げ -> 下げ.
+        return rest.strip_prefix(got) == Some(tail)
+            || (got == char::REPLACEMENT_CHARACTER && tail.strip_prefix(want) == Some(rest))
+            || (tail == rest
+                && (got == char::REPLACEMENT_CHARACTER
+                    || matches!((want, got), ('が', 'か') | ('げ', 'け'))));
+    }
+    false
+}
+
 impl Rules {
     pub fn compile(raw: &str, use_regex: bool) -> Result<Self, String> {
         if raw.encode_utf16().count() > LIMIT || raw.contains(['\n', '\r', '\0']) {
@@ -70,7 +98,7 @@ impl Rules {
     pub fn check(&self, normalized: &str) -> [bool; 4] {
         let mut hits = [false; 4];
         for i in [CAST, REEL, BREAK] {
-            hits[i] = normalized.contains(DEFAULTS[i]);
+            hits[i] = automatic_match(normalized, DEFAULTS[i]);
         }
         hits[BITE] = !hits.contains(&true) && self.bite.matches(normalized);
         hits
@@ -120,6 +148,44 @@ mod tests {
             Rules::compile("浮き", false).unwrap().check(DEFAULTS[CAST]),
             [true, false, false, false]
         );
+    }
+
+    #[test]
+    fn automatic_rules_recover_one_damaged_character_only() {
+        let rules = Rules::compile("沈む", false).unwrap();
+        for i in [CAST, REEL, BREAK] {
+            let chars: Vec<_> = DEFAULTS[i].chars().collect();
+            for pos in 0..chars.len() {
+                let mut damaged = chars.clone();
+                damaged[pos] = char::REPLACEMENT_CHARACTER;
+                assert!(rules.check(&damaged.iter().collect::<String>())[i]);
+                damaged.remove(pos);
+                assert!(rules.check(&damaged.iter().collect::<String>())[i]);
+            }
+        }
+        for text in ["浮きか投げられる", "浮きが投けられる", "浮きが投�げられる"]
+        {
+            assert_eq!(rules.check(text), [true, false, false, false], "{text}");
+        }
+        for text in [
+            "投げ",
+            "浮きが",
+            "浮きが投げられない",
+            "浮きが下げられる",
+            "雪玉が投げられる",
+            "浮きが��られる",
+            "浮きが回収される",
+            "浮きが沈む",
+        ] {
+            assert!(!rules.check(text)[CAST], "{text}");
+        }
+        assert!(!rules.check("浮きが沈�")[BITE]);
+        assert!(
+            !Rules::compile("^浮きが沈む$", true)
+                .unwrap()
+                .check("浮きが沈")[BITE]
+        );
+        assert!(!Rules::compile(".+", true).unwrap().check("浮きが投げら�る")[BITE]);
     }
 
     #[test]
