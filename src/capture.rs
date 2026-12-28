@@ -329,6 +329,10 @@ pub struct Monitor {
 }
 impl Monitor {
     #[cfg(test)]
+    pub fn interval_ms(&self) -> u64 {
+        self.shared.0.lock().unwrap().config.interval_ms
+    }
+    #[cfg(test)]
     pub fn fixture() -> Self {
         let state = Pipeline {
             preview: None,

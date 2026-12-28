@@ -547,6 +547,35 @@ fn native_window_commands_sync_without_reentrant_writes() {
 }
 
 #[test]
+fn ocr_interval_reaches_capture_and_survives_reconfiguration() {
+    let h = create();
+    let mut app = App::new(h, true);
+    app.ctl = Controller::fixture(Target::fixture(h));
+    let interval = |a: &App| a.ctl.monitor.as_ref().unwrap().interval_ms();
+    assert_eq!(interval(&app), 50);
+    for (field, value) in [(h, 125), (app.detail.h, 300)] {
+        write(field, OCR_INTERVAL, &value.to_string());
+        app.command_from(field, OCR_INTERVAL, EN_CHANGE);
+        app.command_from(field, OCR_INTERVAL, EN_KILLFOCUS);
+        assert_eq!(interval(&app), value);
+        app.command_from(h, ADJUST, BN_CLICKED);
+        assert!(app.ctl.adjusting);
+        app.close(app.range.h);
+        assert_eq!(interval(&app), value);
+        app.ctl.begin(app.options.clone()).unwrap();
+        assert_eq!(interval(&app), value);
+        app.ctl.stop("停止");
+        assert_eq!(interval(&app), value);
+    }
+    assert!(app.ctl.set_ocr_interval(301).is_err());
+    assert_eq!(interval(&app), 300);
+    drop(app);
+    unsafe {
+        DestroyWindow(h);
+    }
+}
+
+#[test]
 fn both_mouse_options_reel_and_recast_on_the_hidden_receiver() {
     let h = create();
     let mut app = App::new(h, true);

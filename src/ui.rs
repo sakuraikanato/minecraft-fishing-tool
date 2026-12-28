@@ -684,8 +684,10 @@ impl App {
             self.range.invalidate();
             self.debug.invalidate();
         }
-        if old.ocr_interval_ms != self.options.ocr_interval_ms {
-            let _ = self.ctl.set_ocr_interval(self.options.ocr_interval_ms);
+        if old.ocr_interval_ms != self.options.ocr_interval_ms
+            && let Err(e) = self.ctl.set_ocr_interval(self.options.ocr_interval_ms)
+        {
+            self.report(e);
         }
         if old.bite != self.options.bite || old.use_regex != self.options.use_regex {
             self.ctl.set_rules(&self.options);
