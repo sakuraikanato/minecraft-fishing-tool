@@ -1,4 +1,4 @@
-# Minecraft Fishing Tool v1.0.0
+# Minecraft Fishing Tool v1.1.0
 
 Windows x64用のMinecraft Java版釣りツールです。学習モデルを使わず、画面上の文字の形から日本語字幕を読み取ります。選んだウィンドウだけに「アイテムの使用」のキーを送り、自動で回収と投げ直しを行います。Minecraft実機での背面入力は未検証です。自動操作が許可された環境で使ってください。
 
