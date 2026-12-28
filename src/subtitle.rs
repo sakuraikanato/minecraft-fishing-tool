@@ -5,7 +5,8 @@ pub const DEFAULTS: [&str; 4] = [
     "アイテムが壊れる",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
 pub struct Region(pub [u32; 4]);
 impl Default for Region {
     fn default() -> Self {

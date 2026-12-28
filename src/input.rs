@@ -241,12 +241,12 @@ mod tests {
             ] {
                 let img = sample(idx.map(|n| DEFAULTS[n]).unwrap_or(""));
                 let values = engine.read(&img, 1, time).unwrap();
-                let hits = values
+                let words = values.iter().map(|v| normalize(v)).collect::<Vec<_>>();
+                let rows = words
                     .iter()
-                    .map(|v| rules.check(&normalize(v)))
+                    .map(|v| (v.as_str(), rules.check(v)))
                     .collect::<Vec<_>>();
-                let found = std::array::from_fn(|i| hits.iter().any(|h| h[i]));
-                if f.observe(time, time, found) == Action::Use {
+                if f.observe(time, time, &rows) == Action::Use {
                     post_pair(h, b'K', 1280, 720).unwrap();
                     sent.push(time);
                 }

@@ -1,6 +1,6 @@
 [package]
 name = "minecraft-fishing-tool"
-version = "0.3.1"
+version = "0.5.0"
 edition = "2024"
 default-run = "MinecraftFishingTool"
 
@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 windows = { version = "0.62.2", features = [
   "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
   "Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D",

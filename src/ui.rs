@@ -1,8 +1,9 @@
 use crate::{
+    config::ConfigFile,
     controller::{Controller, key_label},
     input::{self, Target, text, wide},
     matching,
-    settings::Settings,
+    settings::{Settings, WindowChoice},
 };
 use minecraft_fishing_tool::subtitle::Region;
 use std::{
@@ -42,6 +43,7 @@ const LICENSE: u32 = 113;
 const BACK: u32 = 114;
 const EXPORT: u32 = 115;
 const DOC: u32 = 116;
+const RELOAD: u32 = 117;
 const WORD: u32 = 120;
 const REGEX: u32 = 130;
 const KEYS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\0";
@@ -129,6 +131,8 @@ struct App {
     widgets: Vec<Widget>,
     ctl: Controller,
     options: Settings,
+    config: Option<ConfigFile>,
+    config_error: Option<String>,
     targets: Vec<Target>,
     hotkey: bool,
     session: bool,
@@ -163,11 +167,9 @@ impl App {
             fonts: [null_mut(); 3],
             widgets: vec![],
             ctl: Controller::default(),
-            options: if testing {
-                Settings::default()
-            } else {
-                Settings::load()
-            },
+            options: Settings::default(),
+            config: None,
+            config_error: None,
             targets: vec![],
             hotkey: false,
             session: !testing
@@ -202,6 +204,7 @@ impl App {
             (REFRESH, "再検索", [616, 77, 104, 30]),
             (ADJUST, "範囲調整", [578, 110, 76, 28]),
             (RESET_BOX, "初期範囲", [657, 110, 63, 28]),
+            (RELOAD, "設定を再読込", [280, 535, 150, 40]),
             (START, "開始", [448, 535, 144, 40]),
             (STOP, "停止", [600, 535, 120, 40]),
             (SAVE, "保存", [584, 309, 64, 30]),
@@ -236,8 +239,11 @@ impl App {
             SendMessageW(control(h, OCR_INTERVAL), EM_SETLIMITTEXT, 3, 0);
         }
         app.layout();
-        app.populate();
-        if !testing {
+        if testing {
+            app.populate();
+        } else if let Err(error) = app.reload_config() {
+            app.config_error = Some(error);
+            app.populate();
             app.refresh();
         }
         app.visible();
@@ -305,6 +311,21 @@ impl App {
             }
         }
     }
+    fn reload_config(&mut self) -> Result<(), String> {
+        if self.config.is_none() {
+            self.config = Some(ConfigFile::beside_exe()?);
+        }
+        let options = self.config.as_mut().unwrap().load()?;
+        self.options = options;
+        self.config_error = None;
+        self.populate();
+        if self.testing {
+            self.ctl.change(self.options.clone(), false);
+        } else {
+            self.refresh();
+        }
+        Ok(())
+    }
     fn populate(&mut self) {
         write(self.h, WORD, &self.options.bite);
         unsafe {
@@ -355,6 +376,8 @@ impl App {
             ocr_interval_ms: text(control(self.h, OCR_INTERVAL)).parse().unwrap_or(0),
             stop: selection(self.h, STOPKEY).min(6) as u32 + 5,
             region: self.options.region,
+            target_window: self.options.target_window.clone(),
+            timeouts_ms: self.options.timeouts_ms,
             bite: text(control(self.h, WORD)),
             use_regex: unsafe { SendMessageW(control(self.h, REGEX), BM_GETCHECK, 0, 0) != 0 },
         }
@@ -385,6 +408,7 @@ impl App {
         let active = self.ctl.active();
         let source = self.ctl.monitor.is_some();
         let ready = source
+            && self.config_error.is_none()
             && self.ctl.validation.is_none()
             && self.hotkey
             && self.session
@@ -393,7 +417,7 @@ impl App {
         for item in &self.widgets {
             let enabled = match item.id {
                 START => ready && !active,
-                SAVE => !active && self.ctl.validation.is_none(),
+                SAVE => !active && self.config_error.is_none() && self.ctl.validation.is_none(),
                 STOP => active,
                 ADJUST => source && !active,
                 _ => !active,
@@ -421,7 +445,10 @@ impl App {
             self.ctl.notice,
             self.ctl.machine.state.label(),
             self.ctl.machine.cycles,
-            self.ctl.validation.as_deref().unwrap_or(""),
+            self.config_error
+                .as_deref()
+                .or(self.ctl.validation.as_deref())
+                .unwrap_or(""),
             self.location(),
             self.ctl.preview_status(),
             self.hotkey,
@@ -463,8 +490,24 @@ impl App {
         for t in &self.targets {
             add(self.h, SELECT, &format!("{}    (PID {})", t.title, t.pid));
         }
-        choose(self.h, SELECT, 0);
-        self.ctl.notice = "対象を選択すると、入力を送らずに字幕をプレビューします。".into();
+        if let Some(index) = self
+            .options
+            .target_window
+            .as_ref()
+            .and_then(|w| w.find(&self.targets))
+        {
+            choose(self.h, SELECT, index + 1);
+            self.ctl
+                .select(self.targets[index].clone(), self.options.clone());
+        } else {
+            choose(self.h, SELECT, 0);
+            self.ctl.notice = if self.options.target_window.is_some() {
+                "設定した対象を特定できません。ウィンドウを選択してください。"
+            } else {
+                "対象を選択すると、入力を送らずに字幕をプレビューします。"
+            }
+            .into();
+        }
         self.visible();
     }
     fn set_region(&mut self, region: Region, adjusting: bool) {
@@ -483,7 +526,19 @@ impl App {
                 self.ctl = Controller::default();
                 self.ctl.set_rules(&self.options);
                 if let Some(t) = self.targets.get(selection(self.h, SELECT).wrapping_sub(1)) {
+                    let duplicate = self
+                        .targets
+                        .iter()
+                        .filter(|other| other.title == t.title)
+                        .count()
+                        > 1;
+                    self.options.target_window = Some(WindowChoice {
+                        title: t.title.clone(),
+                        pid: duplicate.then_some(t.pid),
+                    });
                     self.ctl.select(t.clone(), self.options.clone());
+                } else {
+                    self.options.target_window = None;
                 }
                 self.visible();
             }
@@ -501,24 +556,37 @@ impl App {
             REGEX if event == BN_CLICKED => self.changed(),
             ADJUST => self.set_region(self.options.region, !self.ctl.adjusting),
             RESET_BOX => self.set_region(Region::default(), false),
-            SAVE => {
-                let s = self.read();
-                self.ctl.notice = if !s.valid() {
-                    "設定内容を確認してください。"
-                } else if s.save() {
-                    "設定を保存しました。"
-                } else {
-                    "設定の保存に失敗しました。"
+            RELOAD if event == BN_CLICKED => {
+                if let Err(error) = self.reload_config() {
+                    self.config_error = Some(error);
+                } else if self.options.target_window.is_none() || self.ctl.monitor.is_some() {
+                    self.ctl.notice = "config.json を読み込みました。".into();
                 }
-                .into()
+            }
+            SAVE if event == BN_CLICKED && self.config_error.is_none() => {
+                let settings = self.read();
+                if let Some(file) = self.config.as_mut() {
+                    self.ctl.notice = match file.save(&settings) {
+                        Ok(()) => "config.json に保存しました。".into(),
+                        Err(e) => e,
+                    };
+                }
             }
             RESET => {
                 self.options = Settings::default();
+                self.ctl = Controller::default();
+                choose(self.h, SELECT, 0);
                 self.populate();
                 self.set_region(Region::default(), false);
                 self.ctl.notice = "初期値に戻しました。保存すると次回起動にも反映されます。".into()
             }
-            START if event == BN_CLICKED && self.hotkey && self.session && !self.locked => {
+            START
+                if event == BN_CLICKED
+                    && self.config_error.is_none()
+                    && self.hotkey
+                    && self.session
+                    && !self.locked =>
+            {
                 if let Err(why) = self.ctl.begin(self.read()) {
                     self.ctl.notice = why;
                 }
@@ -821,7 +889,11 @@ impl App {
                 "部分一致の例　「沈む」で「浮きが沈む」に一致"
             },
         );
-        let issue = if let Some(reason) = self.ctl.validation.as_deref() {
+        let issue = if let Some(reason) = self
+            .config_error
+            .as_deref()
+            .or(self.ctl.validation.as_deref())
+        {
             reason
         } else if !self.hotkey {
             "停止キーを登録できません。別のキーを選択してください。"
@@ -859,15 +931,7 @@ impl App {
                 self.options.stop
             ),
         );
-        label(
-            20,
-            539,
-            420,
-            32,
-            0,
-            muted,
-            "竿を持った状態で開始し、最初の1投は手動で行います。",
-        );
+        label(20, 539, 254, 32, 0, muted, "竿を持ち、最初の1投は手動で。");
     }
 }
 
@@ -1161,7 +1225,12 @@ mod tests {
         // Start before a preview exists. No preflight key pair is sent.
         TEST_TIME.set(Some(11500));
         app.command(START, 0);
-        assert_eq!(app.ctl.machine.state, State::Clearing, "{}", app.ctl.notice);
+        assert_eq!(
+            app.ctl.machine.state,
+            State::FirstCast,
+            "{}",
+            app.ctl.notice
+        );
         assert!(receive().is_empty());
         assert_eq!(unsafe { IsWindowEnabled(control(h, REGEX)) }, 0);
         assert_eq!(unsafe { IsWindowEnabled(control(h, WORD)) }, 0);
@@ -1203,7 +1272,7 @@ mod tests {
         assert!(!app.ctl.active());
         assert!(app.ctl.notice.contains("映像"));
         assert!(receive().is_empty());
-        // If a background window ignores both inputs, stop when the cast is unconfirmed.
+        // Even when neither caption arrives, recast once and resume without another input.
         TEST_TIME.set(Some(15000));
         app.command(START, 0);
         for (t, i) in [
@@ -1228,8 +1297,10 @@ mod tests {
         for t in [17400, 17701, 18401] {
             feed(&mut app, t, None, 0);
         }
-        assert!(!app.ctl.active());
+        assert_eq!(app.ctl.machine.state, State::Waiting);
         assert!(app.ctl.notice.contains("投げ字幕"), "{}", app.ctl.notice);
+        assert_eq!(app.ctl.machine.cycles, 0);
+        app.command(STOP, 0);
         assert!(receive().is_empty());
         // Changed options take effect on the next start without another step.
         write(h, WORD, "沈む");
@@ -1237,7 +1308,7 @@ mod tests {
             SendMessageW(control(h, REGEX), BM_SETCHECK, 0, 0);
         }
         app.command(REGEX, BN_CLICKED);
-        feed(&mut app, 18000, Some(1), 0);
+        feed(&mut app, 18500, Some(1), 0);
         assert!(
             app.history
                 .lines()
@@ -1249,10 +1320,8 @@ mod tests {
         assert!(app.ctl.active());
         // A break during the delay cancels the upcoming recast without a user rule.
         for (t, i) in [
-            (18010, None),
-            (18320, None),
-            (18400, Some(0)),
-            (18500, Some(0)),
+            (18510, Some(0)),
+            (18580, Some(0)),
             (18600, None),
             (19000, None),
             (19100, Some(1)),
@@ -1270,6 +1339,43 @@ mod tests {
         assert!(app.ctl.notice.contains("破損"));
         assert!(app.history.contains("◆ 破損 アイテムが壊れる"));
         assert!(receive().is_empty());
+
+        // A real OCR frame may contain all three captions across many ticks.
+        // Each state takes only its own row. The used bite stays suppressed.
+        app.command(START, 0);
+        let mut multi = |a: &mut App, t: u64, labels: &[&str]| {
+            TEST_TIME.set(Some(t));
+            let mut image = sample("");
+            for &label in labels {
+                let row = sample(label);
+                image.pixels.extend(row.pixels);
+                image.height += row.height;
+            }
+            a.ctl
+                .monitor
+                .as_ref()
+                .unwrap()
+                .inject(&mut engine, image, 0);
+            a.ctl.poll();
+            a.sync();
+        };
+        let all = &DEFAULTS[..3];
+        for t in [
+            20010, 20060, 20110, 20500, 20860, 20910, 21000, 21400, 21800,
+        ] {
+            multi(&mut app, t, all);
+        }
+        assert_eq!(app.ctl.machine.state, State::Waiting);
+        assert_eq!(app.ctl.machine.cycles, 1);
+        assert_eq!(receive(), [WM_KEYDOWN, WM_KEYUP, WM_KEYDOWN, WM_KEYUP]);
+        multi(&mut app, 21900, &[DEFAULTS[0], DEFAULTS[2]]);
+        multi(&mut app, 22000, all);
+        assert!(receive().is_empty());
+        multi(&mut app, 22100, &[DEFAULTS[2]]);
+        multi(&mut app, 22450, all);
+        assert_eq!(receive(), [WM_KEYDOWN, WM_KEYUP]);
+        app.command(STOP, 0);
+        assert!(receive().is_empty());
         app.command(RESET, BN_CLICKED);
         assert_eq!(app.read(), Settings::default());
         TEST_TIME.set(None);
@@ -1278,6 +1384,61 @@ mod tests {
         drop(app);
         unsafe {
             DestroyWindow(receiver);
+            DestroyWindow(h);
+        }
+    }
+    #[test]
+    fn reload_and_save_preserve_json_only_options() {
+        let h = create();
+        assert!(!h.is_null());
+        let mut app = App::new(h, true);
+        let dir = std::env::temp_dir().join(format!(
+            "mft-ui-{}-{}",
+            std::process::id(),
+            crate::capture::now()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.json");
+        let data = r#"{
+            "target_window":{"title":"Minecraft 日","pid":321},
+            "bite_text":"沈(む|んだ)\\d?", "use_regex":true,
+            "use_key":"right_click","stop_hotkey":"Ctrl+Alt+F11",
+            "recast_delay_ms":1200,"ocr_interval_ms":175,
+            "subtitle_region":[600,3500,7800,9000],
+            "timeouts_ms":{"first_cast":12000,"bite":42000,"reel":500,"recast":2100,"bite_absence":450}
+        }"#;
+        std::fs::write(&path, data).unwrap();
+        app.config = Some(ConfigFile::new(path.clone()));
+        app.command(RELOAD, BN_CLICKED);
+        let mut expected = Settings::from_json(data).unwrap();
+        assert_eq!(app.read(), expected);
+        assert_eq!(app.read().key, 0);
+        assert_eq!(app.read().stop, 11);
+        assert_eq!(app.read().timeouts_ms.bite, 42000);
+        assert!(!app.ctl.active());
+        choose(h, KEY, 21);
+        app.command(KEY, CBN_SELCHANGE);
+        app.command(SAVE, BN_CLICKED);
+        expected.key = b'V';
+        assert_eq!(
+            Settings::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+            expected
+        );
+        std::fs::write(&path, "{").unwrap();
+        app.command(RELOAD, BN_CLICKED);
+        assert!(app.config_error.is_some());
+        assert_eq!(app.read(), expected);
+        assert_eq!(unsafe { IsWindowEnabled(control(h, SAVE)) }, 0);
+        app.command(SAVE, BN_CLICKED);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+        std::fs::write(&path, "{}").unwrap();
+        app.command(RELOAD, BN_CLICKED);
+        assert!(app.config_error.is_none());
+        assert_eq!(app.read(), Settings::default());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        drop(app);
+        unsafe {
             DestroyWindow(h);
         }
     }

@@ -5,7 +5,7 @@ use crate::{
     ocr::normalize,
     settings::Settings,
 };
-use minecraft_fishing_tool::fishing::{Action, Fishing, State};
+use minecraft_fishing_tool::fishing::{Action, BREAK, Fishing, State};
 use std::collections::VecDeque;
 use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
 
@@ -26,7 +26,6 @@ pub struct Controller {
     generation: u64,
     last_good: u64,
     last_words: Vec<String>,
-    prev_confirmed: [bool; 4],
 }
 fn timestamp() -> String {
     let mut t = SYSTEMTIME::default();
@@ -34,12 +33,11 @@ fn timestamp() -> String {
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
 }
 #[cfg(feature = "test-build")]
-fn log_ocr(raw: &[String], normalized: &[String], hits: &[[bool; 4]]) {
+fn log_ocr(raw: &[String], matches: &[(&str, [bool; 4])]) {
     let rows = raw
         .iter()
-        .zip(normalized)
-        .zip(hits)
-        .map(|((text, normalized), hit)| {
+        .zip(matches)
+        .map(|(text, (normalized, hit))| {
             let labels = NAMES
                 .iter()
                 .zip(hit)
@@ -114,7 +112,6 @@ impl Controller {
             Err(reason) => (None, Some(reason)),
         };
         self.last_words.clear();
-        self.prev_confirmed = [false; 4];
     }
     pub fn set_ocr_interval(&mut self, interval_ms: u64) -> Result<(), String> {
         if !(50..=300).contains(&interval_ms) {
@@ -142,7 +139,7 @@ impl Controller {
         }
     }
     pub fn stop(&mut self, why: &str) {
-        self.machine.stop("停止");
+        self.machine.stop();
         self.renew();
         self.notice = why.into();
     }
@@ -164,10 +161,13 @@ impl Controller {
         self.renew();
         self.started_at = now();
         self.last_good = self.started_at;
-        self.machine = Fishing::begin(self.started_at, self.settings.delay);
+        self.machine = Fishing::with_timeouts(
+            self.started_at,
+            self.settings.delay,
+            self.settings.timeouts_ms,
+        );
         self.last_words.clear();
-        self.prev_confirmed = [false; 4];
-        self.notice = "「最初の1投待ち」に変わったらゲーム内で手動で投げてください。".into();
+        self.notice = "ゲーム内で手動で投げてください。最初の投げ字幕を待っています。".into();
         Ok(())
     }
     fn guard(&self) -> Result<(), &'static str> {
@@ -204,9 +204,6 @@ impl Controller {
         let time = now();
         if self.active() {
             self.guard()?;
-            if let Action::Stop(why) = self.machine.deadline(time) {
-                return Err(why.into());
-            }
             if time.saturating_sub(self.last_good) > 1500 {
                 return Err("OCRが追いつきません。字幕の範囲を狭めてください。".into());
             }
@@ -227,24 +224,42 @@ impl Controller {
             .iter()
             .map(|s| normalize(s))
             .collect::<Vec<_>>();
-        let hits = words
+        let previous = self.machine.state;
+        let mut rows = words
             .iter()
-            .map(|s| self.rules.as_ref().map_or([false; 4], |r| r.check(s)))
+            .map(|s| {
+                (
+                    s.as_str(),
+                    self.rules.as_ref().map_or([false; 4], |r| r.check(s)),
+                )
+            })
             .collect::<Vec<_>>();
         #[cfg(feature = "test-build")]
-        log_ocr(&reading.words, &words, &hits);
-        let seen = std::array::from_fn(|i| hits.iter().any(|hit| hit[i]));
+        log_ocr(&reading.words, &rows);
+        if self.active() {
+            // Show the raw transcript, but label only events used by this state.
+            for (_, hit) in &mut rows {
+                for (i, flag) in hit.iter_mut().enumerate() {
+                    *flag &= i == BREAK || previous.expected() == Some(i);
+                }
+            }
+        }
         let mut action = Action::None;
+        let mut confirmed = None;
         if self.active() && at > self.started_at && time.saturating_sub(at) <= 350 {
             self.last_good = time;
-            action = self.machine.observe(at, time, seen);
+            action = self.machine.observe(at, time, &rows);
+            confirmed = self.machine.confirmed_row;
         }
-        // A confirmed break stops the machine on the very frame we want to log.
-        let monitored = self.active() || matches!(action, Action::Stop(_));
-        let confirmed = std::array::from_fn(|i| monitored && self.machine.confirmed(i));
-        if self.last_words != words || self.prev_confirmed != confirmed {
-            for ((word, raw), hit) in words.iter().zip(&reading.words).zip(&hits) {
-                let newly = (0..4).find(|&i| hit[i] && confirmed[i] && !self.prev_confirmed[i]);
+        if self.last_words != words || confirmed.is_some() {
+            for (index, ((word, raw), (_, hit))) in
+                words.iter().zip(&reading.words).zip(&rows).enumerate()
+            {
+                let newly = if confirmed == Some(index) {
+                    hit.iter().position(|&flag| flag)
+                } else {
+                    None
+                };
                 if self.last_words.contains(word) && newly.is_none() {
                     continue;
                 }
@@ -260,7 +275,6 @@ impl Controller {
             }
             self.history.truncate(100);
             self.last_words = words;
-            self.prev_confirmed = confirmed;
         }
         self.picture = Some(reading);
         match action {
@@ -273,8 +287,8 @@ impl Controller {
                     .as_ref()
                     .unwrap()
                     .send(self.settings.key, self.size)?;
-                let next = if self.machine.state == State::Delay {
-                    "回収操作を送信しました。投げ直しを待ちます。"
+                let next = if self.machine.state == State::Reel {
+                    "回収操作を送信しました。設定時間後に1回投げ直します。"
                 } else {
                     "投げ直しを送信しました。投げ字幕を確認します。"
                 };
@@ -285,12 +299,21 @@ impl Controller {
                 );
             }
             Action::Stop(s) => return Err(s.into()),
-            Action::None if self.machine.state == State::FirstCast => {
-                self.notice =
-                    "投げが認識されないときは停止し、範囲調整で字幕全体を囲んでください。".into()
-            }
-            Action::None if self.machine.state == State::Waiting => {
-                self.notice = "手動で持ち替える前に停止してください。".into()
+            Action::None if previous != self.machine.state => {
+                self.notice = match self.machine.state {
+                    State::Waiting if confirmed.is_none() => {
+                        "投げ字幕が確認できないため、食いつき待ちに戻りました。"
+                    }
+                    State::Waiting => "メニュー操作や持ち替えの前に停止してください。",
+                    State::Reel => "食いつきを確認できません。キーを送らず次の字幕を待ちます。",
+                    State::Delay if confirmed.is_none() => {
+                        "回収字幕の待ち時間を超えました。予定時刻に投げ直します。"
+                    }
+                    State::Delay => "回収を確認しました。投げ直しまで待ちます。",
+                    State::Recast => "キーを送らず、投げ字幕を待っています。",
+                    _ => unreachable!(),
+                }
+                .into()
             }
             _ => {}
         }

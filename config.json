@@ -1,0 +1,22 @@
+{
+  "target_window": null,
+  "bite_text": "浮きが沈む",
+  "use_regex": false,
+  "use_key": "K",
+  "recast_delay_ms": 800,
+  "ocr_interval_ms": 50,
+  "stop_hotkey": "Ctrl+Alt+F8",
+  "subtitle_region": [
+    6000,
+    6000,
+    10000,
+    10000
+  ],
+  "timeouts_ms": {
+    "first_cast": 0,
+    "bite": 90000,
+    "reel": 1500,
+    "recast": 1500,
+    "bite_absence": 300
+  }
+}
