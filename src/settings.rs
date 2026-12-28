@@ -10,6 +10,14 @@ use serde::{Deserialize, Serialize};
 use std::ptr::null_mut;
 use windows_sys::Win32::System::Registry::*;
 
+/// Store the selected value, never the position in a picker.
+pub fn item_keys() -> impl Iterator<Item = u8> {
+    [LEFT_CLICK, RIGHT_CLICK]
+        .into_iter()
+        .chain(b'A'..=b'Z')
+        .chain(b'0'..=b'9')
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowChoice {

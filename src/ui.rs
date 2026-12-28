@@ -3,7 +3,7 @@ use crate::{
     controller::{Controller, key_label},
     input::{self, Target, text, wide},
     matching,
-    settings::{Settings, WindowChoice},
+    settings::{Settings, WindowChoice, item_keys},
 };
 use minecraft_fishing_tool::subtitle::{Image, Region};
 use std::{
@@ -49,7 +49,6 @@ const REGEX: u32 = 130;
 const TIME: [u32; 5] = [140, 141, 142, 143, 144];
 const COORD: [u32; 4] = [150, 151, 152, 153];
 const FIRST_COORD: u32 = 150;
-const KEYS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\x01\0";
 const CLASS: *const u16 = w!("MinecraftFishingTool.App");
 const STYLE: u32 = WS_POPUP | WS_BORDER | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const AUX_STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
@@ -424,8 +423,8 @@ impl App {
         }
         detail.button(RESET, "設定を初期化", [451, 549, 152, 36]);
         for p in [&main, &detail] {
-            for key in KEYS {
-                add(p.h, KEY, &key_label(*key));
+            for key in item_keys() {
+                add(p.h, KEY, &key_label(key));
             }
         }
         for n in 5..=11 {
@@ -524,7 +523,9 @@ impl App {
         let d = self.detail.h;
         let s = &self.options;
         for h in [self.main.h, d] {
-            choose(h, KEY, KEYS.iter().position(|k| *k == s.key).unwrap_or(10));
+            if let Some(index) = item_keys().position(|k| k == s.key) {
+                choose(h, KEY, index);
+            }
             write(h, OCR_INTERVAL, &s.ocr_interval_ms.to_string());
         }
         write(d, WORD, &s.bite);
@@ -895,8 +896,11 @@ impl App {
                 self.save(next);
                 self.range.invalidate();
             }
+            KEY if event == CBN_DROPDOWN => unsafe {
+                SendMessageW(control(h, KEY), CB_SETTOPINDEX, 0, 0);
+            },
             KEY if event == CBN_SELCHANGE => {
-                if let Some(&k) = KEYS.get(selection(h, id)) {
+                if let Some(k) = item_keys().nth(selection(h, id)) {
                     next.key = k;
                     self.save(next);
                     self.populate();

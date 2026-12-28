@@ -92,7 +92,7 @@ fn direct_start_with_regex_ocr_recast_and_stop() {
     app.ctl = Controller::fixture(Target::fixture(receiver));
     app.hotkey = true;
     app.session = true;
-    choose(h, KEY, 21); // V
+    choose(h, KEY, item_keys().position(|key| key == b'V').unwrap());
     app.command_from(h, KEY, CBN_SELCHANGE);
     let detail = app.detail.h;
     unsafe {
@@ -341,7 +341,7 @@ fn autosave_linked_fields_and_protect_external_edits() {
     assert_eq!(app.options.stop, 11);
     assert_eq!(app.options.timeouts_ms.bite, 42000);
     assert!(!app.ctl.active());
-    choose(h, KEY, 21);
+    choose(h, KEY, item_keys().position(|key| key == b'V').unwrap());
     app.command_from(h, KEY, CBN_SELCHANGE);
 
     expected.key = b'V';
@@ -350,12 +350,12 @@ fn autosave_linked_fields_and_protect_external_edits() {
         expected
     );
     let d = app.detail.h;
-    assert_eq!(selection(d, KEY), 21);
+    assert_eq!(item_keys().nth(selection(d, KEY)), Some(b'V'));
     for (key, name) in [
         (input::LEFT_CLICK, "left_click"),
         (input::RIGHT_CLICK, "right_click"),
     ] {
-        choose(d, KEY, KEYS.iter().position(|v| *v == key).unwrap());
+        choose(d, KEY, item_keys().position(|v| v == key).unwrap());
         app.command_from(d, KEY, CBN_SELCHANGE);
         assert_eq!(selection(d, KEY), selection(h, KEY));
         assert!(std::fs::read_to_string(&path).unwrap().contains(name));
@@ -519,7 +519,7 @@ fn native_window_commands_sync_without_reentrant_writes() {
             control(d, OCR_INTERVAL) as LPARAM,
         );
         assert_eq!(text(control(h, OCR_INTERVAL)), "145");
-        choose(d, KEY, 36);
+        choose(d, KEY, 0);
         SendMessageW(
             d,
             WM_COMMAND,
@@ -604,7 +604,7 @@ fn both_mouse_options_reel_and_recast_on_the_hidden_receiver() {
         (input::RIGHT_CLICK, WM_RBUTTONDOWN, WM_RBUTTONUP, 2),
     ] {
         app.ctl = Controller::fixture(Target::fixture(receiver));
-        let idx = KEYS.iter().position(|v| *v == key).unwrap();
+        let idx = item_keys().position(|v| v == key).unwrap();
         choose(h, KEY, idx);
         app.command_from(h, KEY, CBN_SELCHANGE);
         assert_eq!(selection(app.detail.h, KEY), idx);
@@ -659,6 +659,99 @@ fn both_mouse_options_reel_and_recast_on_the_hidden_receiver() {
     drop(app);
     unsafe {
         DestroyWindow(receiver);
+        DestroyWindow(h);
+    }
+}
+
+#[test]
+fn mouse_choices_are_first_and_all_bindings_roundtrip() {
+    let h = create();
+    let mut app = App::new(h, true);
+    assert_eq!(text(control(h, KEY)), "K");
+    assert_eq!(item_keys().count(), 38);
+    for (i, key) in item_keys().enumerate() {
+        let src = if i % 2 == 0 { h } else { app.detail.h };
+        let expected = match i {
+            0 => "左クリック".into(),
+            1 => "右クリック".into(),
+            _ => (key as char).to_string(),
+        };
+        choose(src, KEY, i);
+        app.command_from(src, KEY, CBN_SELCHANGE);
+        assert_eq!(text(control(h, KEY)), expected);
+        assert_eq!(text(control(app.detail.h, KEY)), expected);
+        assert_eq!(
+            Settings::from_json(&app.options.to_json().unwrap())
+                .unwrap()
+                .key,
+            key
+        );
+    }
+    drop(app);
+    unsafe {
+        DestroyWindow(h);
+    }
+}
+
+#[test]
+fn window_and_control_layout_matches_baseline() {
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/ui-layout.json")).unwrap();
+    let h = create();
+    let app = App::new(h, true);
+    for (name, panel) in [
+        ("main", &app.main),
+        ("debug", &app.debug),
+        ("range", &app.range),
+        ("settings", &app.detail),
+    ] {
+        let mut actual = serde_json::json!({"size":panel.size});
+        if name == "range" {
+            actual["preview"] = serde_json::json!(BIG);
+        }
+        if name == "debug" {
+            actual["preview"] = serde_json::json!(PREVIEW);
+        }
+        for item in &panel.widgets {
+            let field = match item.id {
+                DEBUG => "debug",
+                DETAILS => "settings",
+                ADJUST => "range",
+                MINIMIZE => "minimize",
+                EXIT | HIDE => "close",
+                SELECT => "target",
+                REFRESH => "refresh",
+                KEY => "key",
+                OCR_INTERVAL => "interval",
+                START => "start",
+                HISTORY => "history",
+                RESET | RESET_BOX => "reset",
+                WORD => "bite_text",
+                REGEX => "regex",
+                DELAY => "delay",
+                STOPKEY => "hotkey",
+                150 => "left",
+                151 => "top",
+                152 => "right",
+                153 => "bottom",
+                140 => "first_cast",
+                141 => "bite",
+                142 => "reel",
+                143 => "recast",
+                144 => "bite_absence",
+                _ => panic!("unexpected widget {}", item.id),
+            };
+            let mut bounds = item.bounds;
+            // Win32's combo height includes the popup. Compare the closed field.
+            if matches!(item.id, SELECT | KEY | STOPKEY) {
+                bounds[3] = 26;
+            }
+            actual[field] = serde_json::json!(bounds);
+        }
+        assert_eq!(actual, expected[name], "{name}");
+    }
+    drop(app);
+    unsafe {
         DestroyWindow(h);
     }
 }
