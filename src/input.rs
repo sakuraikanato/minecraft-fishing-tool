@@ -116,9 +116,6 @@ impl Target {
     pub fn handle(&self) -> HWND {
         self.hwnd as HWND
     }
-    pub fn foreground(&self) -> bool {
-        unsafe { GetForegroundWindow() == self.handle() }
-    }
     pub fn size(&self) -> Option<(u32, u32, u32)> {
         let mut r = RECT::default();
         unsafe {

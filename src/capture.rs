@@ -66,7 +66,8 @@ struct Camera {
     context: ID3D11DeviceContext,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    staging: Option<(u32, u32, ID3D11Texture2D)>,
+    staging: [Option<(u32, u32, ID3D11Texture2D)>; 2],
+    last_preview: u64,
     _apt: Apartment,
 }
 impl Drop for Camera {
@@ -115,7 +116,8 @@ impl Camera {
                 pool,
                 session,
                 size,
-                staging: None,
+                staging: [None, None],
+                last_preview: 0,
                 _apt: apt,
             })
         }
@@ -125,11 +127,12 @@ impl Camera {
         &mut self,
         src: &ID3D11Texture2D,
         [left, top, right, bottom]: [u32; 4],
+        thumbnail: bool,
     ) -> WinResult<Image> {
         let w = right - left;
         let h = bottom - top;
         unsafe {
-            let stage = &mut self.staging;
+            let stage = &mut self.staging[usize::from(thumbnail)];
             if !matches!(stage,Some((x,y,_)) if *x==w && *y==h) {
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: w,
@@ -163,19 +166,31 @@ impl Camera {
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(dst, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-            let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+            let step = if thumbnail {
+                (w / 640).max(h / 400).max(1)
+            } else {
+                1
+            };
+            let mut pixels = Vec::with_capacity((w.div_ceil(step) * h.div_ceil(step) * 4) as usize);
             // The mapped staging texture is read-only and rows may have padding.
-            for y in 0..h {
+            for y in (0..h).step_by(step as usize) {
                 let p = map
                     .pData
                     .cast::<u8>()
                     .add(y as usize * map.RowPitch as usize);
-                pixels.extend_from_slice(std::slice::from_raw_parts(p, (w * 4) as usize));
+                let row = std::slice::from_raw_parts(p, (w * 4) as usize);
+                if step == 1 {
+                    pixels.extend_from_slice(row)
+                } else {
+                    for pixel in row.as_chunks::<4>().0.iter().step_by(step as usize) {
+                        pixels.extend_from_slice(pixel);
+                    }
+                }
             }
             self.context.Unmap(dst, 0);
             Ok(Image {
-                width: w as usize,
-                height: h as usize,
+                width: w.div_ceil(step) as usize,
+                height: h.div_ceil(step) as usize,
                 pixels,
             })
         }
@@ -234,24 +249,37 @@ impl Camera {
         } else {
             config.region.pixels(cw, ch)
         };
-        let image = self.copy(&texture, [x + l, y + t, x + r, y + b])?;
+        let image = self.copy(&texture, [x + l, y + t, x + r, y + b], false)?;
+        // A debug view must not change the OCR crop, cadence or generation.
+        let preview = if !config.debug || config.full {
+            self.staging[1] = None;
+            None
+        } else if at.saturating_sub(self.last_preview) >= 125 {
+            self.last_preview = at;
+            self.copy(&texture, [x, y, x + cw, y + ch], true).ok()
+        } else {
+            None
+        };
         f.Close()?;
         Ok(Some(Frame {
             at,
             generation: config.generation,
             image,
+            preview,
             full: config.full,
         }))
     }
 }
 #[derive(Clone, Copy)]
 struct Config {
+    debug: bool,
     generation: u64,
     region: Region,
     full: bool,
     interval_ms: u64,
 }
 pub struct Frame {
+    preview: Option<Image>,
     pub at: u64,
     pub generation: u64,
     pub image: Image,
@@ -272,6 +300,7 @@ impl Reading {
     }
 }
 struct Pipeline {
+    preview: Option<Image>,
     config: Config,
     running: bool,
     pending: Option<Frame>,
@@ -302,7 +331,9 @@ impl Monitor {
     #[cfg(test)]
     pub fn fixture() -> Self {
         let state = Pipeline {
+            preview: None,
             config: Config {
+                debug: false,
                 generation: 0,
                 region: Region::default(),
                 full: false,
@@ -326,6 +357,7 @@ impl Monitor {
         let at = now().saturating_sub(age);
         p.last = at;
         let frame = Frame {
+            preview: None,
             at,
             generation,
             image,
@@ -336,7 +368,9 @@ impl Monitor {
     pub fn open(target: Target, region: Region, interval_ms: u64) -> Self {
         let shared = Arc::new((
             Mutex::new(Pipeline {
+                preview: None,
                 config: Config {
+                    debug: false,
                     generation: 0,
                     region,
                     full: false,
@@ -361,12 +395,17 @@ impl Monitor {
                     }
                     p.config
                 };
-                if let Some(frame) = cam
+                if let Some(mut frame) = cam
                     .grab(&target, cfg)
                     .map_err(|e| format!("映像停止 ・ {e}"))?
                 {
                     let mut p = pipe.0.lock().unwrap();
                     if p.config.generation == frame.generation && frame.at > p.last {
+                        if p.config.debug
+                            && let Some(img) = frame.preview.take()
+                        {
+                            p.preview = Some(img);
+                        }
                         p.last = frame.at;
                         p.pending = Some(frame);
                         pipe.1.notify_one();
@@ -406,10 +445,16 @@ impl Monitor {
             workers: vec![capture, ocr],
         }
     }
+    pub fn debug_preview(&self, enabled: bool) -> Option<Image> {
+        let mut p = self.shared.0.lock().unwrap();
+        p.config.debug = enabled;
+        p.preview.take()
+    }
     pub fn configure(&self, region: Region, full: bool, interval_ms: u64) -> u64 {
         let mut p = self.shared.0.lock().unwrap();
         let generation = p.config.generation + 1;
         p.config = Config {
+            debug: p.config.debug,
             generation,
             region,
             full,
