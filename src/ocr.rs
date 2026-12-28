@@ -64,11 +64,11 @@ fn known_caption(profiles: &Profiles, line: &Line) -> Option<&'static str> {
         }
     }
     let features = compact(&features, w);
-    let candidates = profiles.get(&((features.len() - h) / 3, h))?;
+    let width = (features.len() - h) / 3;
     let ink: usize = features.iter().sum();
     let mut best = None;
     let mut difference = ink / 12;
-    for profile in candidates {
+    for profile in profiles.get(&(width, h)).into_iter().flatten() {
         let delta = features
             .iter()
             .zip(&profile.projection)
@@ -79,7 +79,90 @@ fn known_caption(profiles: &Profiles, line: &Line) -> Option<&'static str> {
             difference = delta
         }
     }
-    best
+    best.or_else(|| clipped_caption(profiles, &features, width, h, ink / 2))
+}
+
+// Recover only the four standard captions. A small crop can split several
+// glyphs at once. Match the surviving structure, never a loose text prefix.
+fn clipped_caption(
+    profiles: &Profiles,
+    features: &[usize],
+    width: usize,
+    height: usize,
+    ink: usize,
+) -> Option<&'static str> {
+    if width < 18 || !(5..=80).contains(&height) || ink == 0 {
+        return None;
+    }
+    let (cols, rows) = features.split_at(width * 3);
+    let mut matched = None;
+    for (&(w, h), group) in profiles.range((width, height)..=(width + width / 4, height + 2)) {
+        if h < height || h > height + 2 {
+            continue;
+        }
+        let lost = h - height;
+        let gap = w - width;
+        for profile in group {
+            let (ref_cols, ref_rows) = profile.projection.split_at(w * 3);
+            let fits = if lost == 0 {
+                // Cropping either horizontal edge preserves the three bands.
+                gap > 0
+                    && gap <= 8
+                    && [0, 3 * gap].iter().any(|&offset| {
+                        cols.iter()
+                            .zip(&ref_cols[offset..])
+                            .map(|(&a, &b)| a.abs_diff(b as usize))
+                            .sum::<usize>()
+                            <= ink / 28
+                    })
+            } else {
+                // Vertical clipping shifts the bands. Check intact row totals
+                // first, then align column totals allowing only the missing ink.
+                ref_rows.windows(height).any(|window| {
+                    rows.iter()
+                        .zip(window)
+                        .map(|(&a, &b)| a.abs_diff(b as usize))
+                        .sum::<usize>()
+                        <= ink / 24
+                }) && columns_fit(cols, ref_cols, lost, gap, ink / 32)
+            };
+            if fits {
+                if matched.is_some_and(|text| text != profile.text) {
+                    return None;
+                }
+                matched = Some(profile.text);
+            }
+        }
+    }
+    matched
+}
+
+// A column with its last pixel clipped disappears from the compact projection.
+// Track the minimum discrepancy for each possible number of skipped columns.
+fn columns_fit(actual: &[usize], reference: &[u8], lost: usize, gap: usize, budget: usize) -> bool {
+    let mut costs = vec![budget + 1; gap + 1];
+    costs[0] = 0;
+    let actual = actual.as_chunks::<3>().0;
+    for (i, col) in reference.as_chunks::<3>().0.iter().enumerate() {
+        let expected = col.iter().map(|&p| p as usize).sum::<usize>();
+        let min = expected.saturating_sub(lost);
+        for skip in (0..=gap.min(i + 1)).rev() {
+            let removed = if skip > 0 {
+                costs[skip - 1] + min
+            } else {
+                budget + 1
+            };
+            let aligned = i
+                .checked_sub(skip)
+                .and_then(|x| actual.get(x))
+                .map_or(budget + 1, |a| {
+                    let observed = a.iter().sum::<usize>();
+                    costs[skip] + observed.abs_diff(observed.clamp(min, expected))
+                });
+            costs[skip] = removed.min(aligned);
+        }
+    }
+    costs[gap] <= budget
 }
 pub fn normalize(s: &str) -> String {
     let src: Vec<u16> = s.encode_utf16().collect();
@@ -275,6 +358,83 @@ pub mod tests {
         }
     }
 
+    fn check_variants(source: &Image, role: usize) {
+        let mut engine = Ocr::new().unwrap();
+        let rules = crate::matching::Rules::compile(DEFAULTS[1], false).unwrap();
+        let w = source.width;
+        let ink: Vec<_> = source
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, px)| (px[0] >= 140).then_some(i))
+            .collect();
+        let top = ink[0] / w;
+        let bottom = ink.last().unwrap() / w;
+        let left = ink.iter().map(|p| p % w).min().unwrap();
+        for (cut_top, cut_bottom, cut_left, fg, bg) in [
+            (1, 0, 0, 255, 0),
+            (2, 0, 0, 255, 0),
+            (0, 1, 0, 255, 0),
+            (0, 2, 0, 255, 0),
+            (0, 0, 5, 255, 0),
+            (0, 0, 0, 250, 216),
+            (0, 0, 0, 149, 147),
+            (1, 0, 0, 250, 216),
+        ] {
+            let mut img = source.clone();
+            for (i, pixel) in img.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let visible = pixel[0] >= 140
+                    && i / w >= top + cut_top
+                    && i / w <= bottom - cut_bottom
+                    && i % w >= left + cut_left;
+                pixel[..3].fill(if visible { fg } else { bg });
+            }
+            let result = engine.read(&img, 1, 1).unwrap();
+            let hits = result
+                .iter()
+                .map(|s| rules.check(&normalize(s)))
+                .collect::<Vec<_>>();
+            let seen: [bool; 4] = std::array::from_fn(|i| hits.iter().any(|h| h[i]));
+            assert_eq!(
+                seen,
+                std::array::from_fn(|i| i == role),
+                "role={role} crop=({cut_top},{cut_bottom},{cut_left}) colors={fg}/{bg} {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_and_low_contrast_captions() {
+        for (i, label) in DEFAULTS.iter().enumerate() {
+            check_variants(&sample(label), i);
+        }
+    }
+
+    #[test]
+    fn textured_background_and_unrelated_lines() {
+        let mut engine = Ocr::new().unwrap();
+        let rules = crate::matching::Rules::compile(DEFAULTS[1], false).unwrap();
+        for label in DEFAULTS.into_iter().chain(EXTRA).chain([""]) {
+            let mut img = sample(label);
+            for (i, pixel) in img.pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if pixel[0] == 0 {
+                    pixel[..3].fill(214 + (i % 22) as u8);
+                }
+            }
+            let result = engine.read(&img, 1, 1).unwrap();
+            if label.is_empty() {
+                assert!(result.is_empty());
+                continue;
+            }
+            assert_eq!(result, [label]);
+            if EXTRA.contains(&label) && !label.contains(DEFAULTS[1]) {
+                assert_eq!(rules.check(&normalize(&result[0])), [false; 4]);
+            }
+        }
+    }
+
     #[test]
     fn clipped_cast_reaches_the_fishing_state_machine() {
         use minecraft_fishing_tool::fishing::{Action, CAST, Fishing, State};
@@ -288,10 +448,13 @@ pub mod tests {
         let rules = crate::matching::Rules::compile("浮きが沈む", false).unwrap();
         let mut fishing = Fishing::begin(0, 800);
         for t in [10, 310] {
-            fishing.observe(t, t, [false; 4]);
+            fishing.observe(t, t, &[]);
         }
         let hits = rules.check(&normalize(&words[0]));
-        assert_eq!(fishing.observe(450, 450, hits), Action::None);
+        assert_eq!(
+            fishing.observe(450, 450, &[(&words[0], hits)]),
+            Action::None
+        );
         assert_eq!(fishing.state, State::Waiting, "{words:?}");
     }
 
@@ -399,6 +562,7 @@ pub mod tests {
                 .iter()
                 .position(|s| name.starts_with(s))
                 .unwrap();
+            check_variants(&img, idx);
             println!("{name} => {result:?}");
             assert!(
                 result

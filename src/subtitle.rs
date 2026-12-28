@@ -29,29 +29,58 @@ pub struct Image {
     pub pixels: Vec<u8>, // BGRA, top down
 }
 const MAX_LINES: usize = 64;
+const BRIGHT: u8 = 1;
+const GRAY: u8 = 2;
+const DIM: u8 = 4;
+
+// Detect broad, flat backgrounds cheaply. A dominant shade gets its own
+// layer so 250 on 216 (or a faded caption on gray) stays readable. Keep
+// the layer too: the same shade may also be text elsewhere in the ROI.
+fn palette(pixels: &[u8]) -> [u8; 256] {
+    let mut counts = [0usize; 256];
+    let stride = 61;
+    let minimum = (pixels.len() / 4 / stride / 8).max(8);
+    for &[b, g, r, _] in pixels.as_chunks::<4>().0.iter().step_by(stride) {
+        let low = b.min(g).min(r);
+        if low >= 100 && b.max(g).max(r) - low <= 20 {
+            counts[low as usize] += 1;
+        }
+    }
+    let mut colors = [0u8; 256];
+    for (from, to, tone) in [(100, 146, DIM), (146, 210, GRAY), (210, 256, BRIGHT)] {
+        colors[from..to].fill(tone);
+        let peak = (from..to).max_by_key(|&i| counts[i]).unwrap();
+        if counts[peak] >= minimum {
+            colors[peak] = tone << 3;
+        } else if counts[from..to].iter().sum::<usize>() >= minimum {
+            // A bright, textured scene may occupy the entire band without
+            // a single dominant shade. Isolate its brightest quarter.
+            colors[to - (to - from) / 4..to].fill(tone << 3);
+        }
+    }
+    colors
+}
 
 impl Image {
     pub fn lines(&self) -> Vec<Line> {
         // Subtitle text has a flat tint that fades over time. Separate light
         // gray scenery from fresh white text, and keep faded neutral text.
-        const BRIGHT: u8 = 1;
-        const GRAY: u8 = 2;
-        const DIM: u8 = 4;
         let w = self.width;
         if w == 0 {
             return Vec::new();
         }
         let mut mask = Vec::with_capacity(w * self.height);
         let mut rows = vec![0u8; self.height];
+        let colors = palette(&self.pixels);
         for (row, flags) in self.pixels.chunks_exact(w * 4).zip(&mut rows) {
             for &[b, g, r, _] in row.as_chunks::<4>().0 {
                 let low = b.min(g).min(r);
                 let chroma = b.max(g).max(r) - low;
-                let tone = match low {
-                    210.. if chroma <= 20 => BRIGHT,
-                    146.. if chroma <= 20 => GRAY,
-                    100.. if chroma <= 2 => DIM,
-                    _ => 0,
+                let max_chroma = if low >= 146 { 20 } else { 2 };
+                let tone = if chroma <= max_chroma {
+                    colors[low as usize]
+                } else {
+                    0
                 };
                 mask.push(tone);
                 *flags |= tone;
@@ -59,9 +88,9 @@ impl Image {
         }
         let mut result = Vec::new();
         let mut columns = vec![0u8; w];
-        'tones: for tone in [BRIGHT, GRAY, DIM] {
+        'tones: for tone in [BRIGHT, GRAY, DIM, BRIGHT << 3, GRAY << 3, DIM << 3] {
             for band in spans(rows.len(), 0, |y| rows[y] & tone != 0) {
-                if band.len() < 6 {
+                if band.len() < 5 {
                     continue;
                 }
                 let strip = &mask[band.start * w..band.end * w];
@@ -81,7 +110,7 @@ impl Image {
                     let occupied =
                         |r: usize| strip[r * w + group.start..r * w + group.end].contains(&tone);
                     for local in spans(band.len(), 0, occupied) {
-                        if !(6..=180).contains(&local.len()) {
+                        if !(5..=180).contains(&local.len()) {
                             continue;
                         }
                         let pixels = &strip[local.start * w..local.end * w];
@@ -156,7 +185,12 @@ impl Line {
                         (left, x)
                     };
                     let occupied = (0..height).filter(|&r| (a..b).any(|c| white(r, c))).count();
-                    if (b - a) * 2 <= height && occupied * 4 <= height * 3 {
+                    // A clipped kana may leave a stroke only one or two pixels wide.
+                    if (b - a) * 2 <= height
+                        && occupied >= 3
+                        && occupied * 4 <= height * 3
+                        && cols[a..b].iter().filter(|&&n| n > 0).count() >= 3
+                    {
                         if from_right {
                             right = x;
                             while right > left && cols[right - 1] == 0 {
