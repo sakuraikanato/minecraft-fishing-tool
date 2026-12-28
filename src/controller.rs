@@ -336,9 +336,9 @@ impl Controller {
     }
 }
 pub fn key_label(key: u8) -> String {
-    if key == 0 {
-        "右クリック".into()
-    } else {
-        format!("キー {}", key as char)
+    match key {
+        crate::input::RIGHT_CLICK => "右クリック".into(),
+        crate::input::LEFT_CLICK => "左クリック".into(),
+        _ => (key as char).to_string(),
     }
 }

@@ -1,4 +1,7 @@
-use crate::{input::Target, matching::Rules};
+use crate::{
+    input::{LEFT_CLICK, RIGHT_CLICK, Target},
+    matching::Rules,
+};
 use minecraft_fishing_tool::{
     fishing::{BITE, Timeouts},
     subtitle::{DEFAULTS, Region},
@@ -53,19 +56,20 @@ pub struct Settings {
     pub timeouts_ms: Timeouts,
 }
 fn write_key<S: serde::Serializer>(value: &u8, s: S) -> Result<S::Ok, S::Error> {
-    if *value == 0 {
-        s.serialize_str("right_click")
-    } else {
-        s.serialize_char(*value as char)
+    match *value {
+        RIGHT_CLICK => s.serialize_str("right_click"),
+        LEFT_CLICK => s.serialize_str("left_click"),
+        _ => s.serialize_char(*value as char),
     }
 }
 fn read_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     let value = String::deserialize(d)?;
     match value.as_bytes() {
         [key] if key.is_ascii_alphanumeric() => Ok(key.to_ascii_uppercase()),
-        _ if value.eq_ignore_ascii_case("right_click") => Ok(0),
+        _ if value.eq_ignore_ascii_case("right_click") => Ok(RIGHT_CLICK),
+        _ if value.eq_ignore_ascii_case("left_click") => Ok(LEFT_CLICK),
         _ => Err(serde::de::Error::custom(
-            "use_key は A〜Z、0〜9、right_click のいずれかです。",
+            "use_key は A〜Z、0〜9、left_click、right_click のいずれかです。",
         )),
     }
 }
@@ -137,7 +141,9 @@ impl Settings {
         if !self.region.valid() {
             return Err("subtitle_region は左・上・右・下を0〜10000で指定してください。最小幅300、高さ150です。".into());
         }
-        if !((self.key == 0 || self.key.is_ascii_uppercase() || self.key.is_ascii_digit())
+        if !((matches!(self.key, LEFT_CLICK | RIGHT_CLICK)
+            || self.key.is_ascii_uppercase()
+            || self.key.is_ascii_digit())
             && (5..=11).contains(&self.stop))
         {
             return Err("キー・時間・字幕範囲を確認してください。".into());
@@ -282,6 +288,18 @@ mod tests {
             Settings::from_json(&migrated.to_json().unwrap()).unwrap(),
             migrated
         );
+    }
+    #[test]
+    fn both_mouse_buttons_roundtrip() {
+        for (key, name) in [(LEFT_CLICK, "left_click"), (RIGHT_CLICK, "right_click")] {
+            let s = Settings {
+                key,
+                ..Settings::default()
+            };
+            let data = s.to_json().unwrap();
+            assert!(data.contains(name));
+            assert_eq!(Settings::from_json(&data).unwrap(), s);
+        }
     }
     #[test]
     fn invalid_config_is_rejected_before_applying() {

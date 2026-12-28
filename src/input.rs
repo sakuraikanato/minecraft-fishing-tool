@@ -4,6 +4,10 @@ use windows_sys::Win32::{
     UI::{HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
+// Preserve the original numeric value for right click in registry imports.
+pub const RIGHT_CLICK: u8 = 0;
+pub const LEFT_CLICK: u8 = 1;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub hwnd: isize,
@@ -163,9 +167,13 @@ fn post_pair(hwnd: HWND, key: u8, w: u32, h: u32) -> Result<(), &'static str> {
         return Err("送信先がありません。");
     }
     unsafe {
-        let (down, up, press, release, p1, p2) = if key == 0 {
+        let (down, up, press, release, p1, p2) = if matches!(key, LEFT_CLICK | RIGHT_CLICK) {
             let pos = (((h / 2) << 16) | (w / 2)) as isize;
-            (WM_RBUTTONDOWN, WM_RBUTTONUP, 2, 0, pos, pos)
+            if key == LEFT_CLICK {
+                (WM_LBUTTONDOWN, WM_LBUTTONUP, 1, 0, pos, pos)
+            } else {
+                (WM_RBUTTONDOWN, WM_RBUTTONUP, 2, 0, pos, pos)
+            }
         } else if key.is_ascii_uppercase() || key.is_ascii_digit() {
             let scan = MapVirtualKeyW(key as u32, MAPVK_VK_TO_VSC);
             if scan == 0 {
@@ -270,13 +278,25 @@ mod tests {
                 PeekMessageW(&mut msg, h, WM_KEYDOWN, WM_KEYUP, PM_REMOVE),
                 0
             );
-            post_pair(h, 0, 1280, 720).unwrap();
-            for expected in [WM_RBUTTONDOWN, WM_RBUTTONUP] {
-                assert_ne!(
-                    PeekMessageW(&mut msg, h, WM_RBUTTONDOWN, WM_RBUTTONUP, PM_REMOVE),
+            for (key, down, up, pressed) in [
+                (RIGHT_CLICK, WM_RBUTTONDOWN, WM_RBUTTONUP, 2),
+                (LEFT_CLICK, WM_LBUTTONDOWN, WM_LBUTTONUP, 1),
+            ] {
+                post_pair(h, key, 1280, 720).unwrap();
+                for (expected, flags) in [(down, pressed), (up, 0)] {
+                    assert_ne!(
+                        PeekMessageW(&mut msg, h, WM_LBUTTONDOWN, WM_RBUTTONUP, PM_REMOVE),
+                        0
+                    );
+                    assert_eq!(
+                        (msg.message, msg.wParam, msg.lParam),
+                        (expected, flags, 360 << 16 | 640)
+                    );
+                }
+                assert_eq!(
+                    PeekMessageW(&mut msg, h, WM_LBUTTONDOWN, WM_RBUTTONUP, PM_REMOVE),
                     0
                 );
-                assert_eq!((msg.message, msg.lParam), (expected, 360 << 16 | 640));
             }
             DestroyWindow(h);
         }
