@@ -9,6 +9,7 @@ mod glyph;
 mod input;
 mod matching;
 mod ocr;
+mod platform;
 mod settings;
 mod ui;
 fn main() {
