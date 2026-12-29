@@ -1,17 +1,19 @@
 [package]
 name = "minecraft-fishing-tool"
-version = "1.1.1"
+version = "2.0.0"
 edition = "2024"
 default-run = "MinecraftFishingTool"
 
 [features]
 test-build = []
+ui-check = ["rune/tooling", "rune/png"]
 
 [[bin]]
 name = "MinecraftFishingTool"
 path = "src/main.rs"
 
 [dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba", default-features = false }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -34,3 +36,10 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "symbols"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }

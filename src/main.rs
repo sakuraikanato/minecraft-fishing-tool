@@ -16,8 +16,13 @@ fn main() {
         // The GUI build has no console. Export the embedded notices beside the EXE.
         let result = std::env::current_exe().and_then(|path| {
             let path = path.with_file_name("FishingTool-Licenses.txt");
-            let notices = include_bytes!("../assets/NOTICES.txt");
-            if std::fs::read(&path).is_ok_and(|b| b == notices.as_slice()) {
+            let notices = concat!(
+                include_str!("../assets/NOTICES.txt"),
+                "\n",
+                include_str!("../assets/RUNE-NOTICES.txt")
+            )
+            .as_bytes();
+            if std::fs::read(&path).is_ok_and(|b| b == notices) {
                 return Ok(());
             }
             use std::io::Write;
