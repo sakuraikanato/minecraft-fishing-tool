@@ -1,8 +1,10 @@
-# Minecraft Fishing Tool v1.1.1
+# Minecraft Fishing Tool v2.0.0
 
 Windows x64用のMinecraft Java版釣りツールです。学習モデルを使わず、画面上の文字の形から日本語字幕を読み取ります。選んだウィンドウだけに「アイテムの使用」のキーを送り、自動で回収と投げ直しを行います。Minecraft実機での背面入力は未検証です。自動操作が許可された環境で使ってください。
 
 **標準の日本語字幕なら文字の入力は不要です。** 「食いつきの字幕」には最初から「浮きが沈む」が入っています。投げ・回収・破損は自動で判定します。
+
+v2.0.0では4画面を[Rune](https://github.com/anomalyco/rune/tree/1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba)に移行しました。v1.1.1と同じ `config.json` を使用できます。既存の設定を引き継ぐ場合は、旧版を終了し、設定ファイルの隣に新しいEXEを置いてください。2つのバージョンを同時に起動すると緊急停止キーが競合する場合があります。
 
 ## 起動から停止まで
 
@@ -117,17 +119,22 @@ Windows x64、Rust 1.99.1 MSVC、Visual Studio Build ToolsのC++ツール、Wind
 
 ```powershell
 cargo fmt --all --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --locked --all-features --all-targets -- -D warnings
+.\scripts\check-rune.ps1
 .\scripts\package.ps1
+.\scripts\check-regressions.ps1
 ```
 
 初回ビルドではCargoの依存パッケージを取得します。アプリはオフラインで動作します。
 
 `--init-config` でGUIを開かずに設定ファイルを初期化できます。既存のファイルがある場合は検証だけを行い、内容は変更しません。成功時の終了コードは0、失敗時は1です。
 
-`scripts/package.ps1` は配布用EXEとZIPを `dist` に生成し、内容、ハッシュ、サイズ、`--self-test` の終了コードを確認します。既存のEXEが使用中の場合は、新しいEXEを `dist/<バージョン>/` に出力します。自己診断は非表示のウィンドウと埋め込みOCRエンジンの初期化を確認するだけで、ゲームの検索・画面取得・キー送信は行いません。
+`scripts/package.ps1` は配布用EXEとZIPを `dist` に生成し、内容、ハッシュ、サイズ、`--self-test` の終了コードを確認します。各版のEXEは `dist/<バージョン>/` にも保存します。`dist/MinecraftFishingTool.exe` が使用中でも実行中のプロセスを終了しません。ビルド環境の標準パスに7-Zipがある場合はZIPのDeflate圧縮に使い、ない場合はPowerShellで圧縮します。展開に7-Zipは必要ありません。自己診断はRuneのメイン画面を非表示で組み立て、埋め込みOCRを初期化します。ゲームの検索・画面取得・キー送信は行いません。
 
 - OCRはRustで実装した非AIの字形照合です。`assets/captions.bin` に標準4字幕の行・列別の画素数、`assets/glyphs.bin` に文字ごとの字形の特徴値を収録しています。標準の日本語字幕が対象です。未認識部分は `�` になったり、行自体が読めなかったりする場合があります。
 - `scripts/font_profiles.py` と `scripts/glyphs.py` は開発用の再生成スクリプトです。通常のビルドやアプリの起動時にゲームファイルやPythonは不要です。
-- [設計書](DESIGN.md) と [手動テスト項目](MANUAL_TESTS.md) を参照してください。依存物の通知は [NOTICES.txt](assets/NOTICES.txt) とEXEに収録しています。`MinecraftFishingTool.exe --licenses` でEXEの隣に `FishingTool-Licenses.txt` を出力します。同名の内容が異なるファイルには上書きしません。
+- [設計書](DESIGN.md) と [手動テスト項目](MANUAL_TESTS.md) を参照してください。依存物の通知は [NOTICES.txt](assets/NOTICES.txt)、[RUNE-NOTICES.txt](assets/RUNE-NOTICES.txt) とEXEに収録しています。`MinecraftFishingTool.exe --licenses` でEXEの隣に `FishingTool-Licenses.txt` を出力します。同名の内容が異なるファイルには上書きしません。
+
+[換装前後の回帰テスト](tests/REGRESSION.md) に検証範囲と実行手順をまとめています。依存関係の変更時は `python scripts/rune-notices.py` で通知を再生成し、`python scripts/rune-notices.py --check` で照合してください。
+
+This software is based in part on the work of the Independent JPEG Group.

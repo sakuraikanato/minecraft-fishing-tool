@@ -30,7 +30,14 @@ Test-FishingCommand '--self-test'
 Test-FishingCommand '--licenses'
 Test-FishingCommand '--licenses'
 $notices = Join-Path $folder.FullName 'FishingTool-Licenses.txt'
-if ((Get-Item -LiteralPath $notices).Length -lt (Get-Item assets/NOTICES.txt).Length) {throw 'Missing notices'}
+$export = [System.IO.File]::ReadAllText($notices).Replace("`r`n", "`n")
+foreach ($source in 'assets/NOTICES.txt','assets/RUNE-NOTICES.txt') {
+    $notice = [System.IO.File]::ReadAllText((Resolve-Path $source).Path).Replace("`r`n", "`n")
+    if (!$export.Contains($notice)) {throw "Missing notices from $source"}
+}
+[System.IO.File]::WriteAllText($notices, 'existing')
+Test-FishingCommand '--licenses' 1
+if ([System.IO.File]::ReadAllText($notices) -ne 'existing') {throw 'Existing notices were overwritten'}
 Test-FishingCommand '--init-config'
 $config = Join-Path $folder.FullName 'config.json'
 $settings = Get-Content -LiteralPath $config -Encoding UTF8 -Raw | ConvertFrom-Json

@@ -1,6 +1,6 @@
 # Minecraft Fishing Tool　設計（Rust）
 
-Rust版 1.1.1 の実装仕様。「開始」で直接監視に入り、非AIの字形照合で字幕を読み取る。食いつきの条件だけを部分一致・正規表現で指定できる。実ゲームでの確認手順は [手動テスト項目](MANUAL_TESTS.md) に記載。
+Rust版 2.0.0 の実装仕様。「開始」で直接監視に入り、非AIの字形照合で字幕を読み取る。食いつきの条件だけを部分一致・正規表現で指定できる。実ゲームでの確認手順は [手動テスト項目](MANUAL_TESTS.md) に記載。
 
 **Minecraft Java版を背面に置いたまま、日本語字幕「浮きが沈む」を検出して入力を送り、設定時間後に再度入力して投げ字幕を確認する。** 他のアプリで作業を続けられることを優先する。Windows用の単一EXEで完結させる。
 
@@ -32,7 +32,7 @@ ZIPのサイズ目標はアプリ側の基準とする。配布前に[Discordの
 
 ## 3. GUI
 
-日本語のWin32ウィンドウを4つ使う。各寸法は100%表示のクライアント領域で、モニターのDPIに追従する。
+Runeのメイン画面と3つの共有ウィンドウで日本語のGUIを構成する。各寸法は100%表示のクライアント領域で、モニターのDPIに追従する。
 
 | ウィンドウ | 表示と操作 |
 | --- | --- |
@@ -96,7 +96,7 @@ Cargoで管理する1つのパッケージに、字幕判定と釣りの状態�
 
 | 担当 | 採用方式 |
 | --- | --- |
-| 起動とGUI | `main.rs` と `ui.rs` でWin32標準コントロールとメッセージループを管理。配布版はWindows GUIサブシステムを指定し、コンソールを表示しない。Per-Monitor DPI Aware V2を有効にする。停止キーは [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey) で登録し、競合時は変更できるようにする。登録失敗中は自動操作を開始しない |
+| 起動とGUI | `ui.rs` の共通モデルに4画面の状態を持ち、`ui/view.rs` でRuneの要素を組み立てる。配布版はWindows GUIサブシステムを指定し、コンソールを表示しない。ウィンドウのDPI管理はRuneに委ねる。`platform.rs` の専用スレッドでセッションのロックを監視し、停止キーは [RegisterHotKey](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey) で登録し、競合時は変更できるようにする。登録失敗中は自動操作を開始しない |
 | 映像取得 | `capture.rs` から Windows Graphics Capture の [CreateForWindow](https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/System/WinRT/Graphics/Capture/struct.IGraphicsCaptureItemInterop.html) を呼び出す。Direct3D 11で必要な領域だけをCPUに転送する |
 | 字幕認識 | `subtitle.rs` で行を抽出し、`ocr.rs` で既定字幕を照合する。ほかの行は `glyph.rs` で字形ごとに読み取る。学習済みモデルや外部OCRプロセスは使用しない |
 | 字幕照合と状態遷移 | `matching.rs` で通常の部分一致と正規表現を処理する。`fishing.rs` が字幕の出現・消失、待ち時間、1投ごとの操作を管理する |
@@ -148,7 +148,15 @@ rustflags = ["-C", "target-feature=+crt-static"]
 2. `scripts/package.ps1` が `cargo build --locked --release --target x86_64-pc-windows-msvc` を呼ぶ。依存物の通知も埋め込み、`--licenses` でテキストとして出力する。
 3. EXEの依存先を調べ、Windows標準以外のDLLや追加ランタイムが不要であることを確認する。配布スクリプトはZIP内の単一EXE、ハッシュ、配布サイズ、非表示の起動診断を検査する。利用者の起動時に診断を要求しない。
 
+### 対応OSの範囲
+
+v2.0.0はWindows x64専用。GUIは[Rune公式スキル](https://github.com/anomalyco/rune/blob/dev/skills/rune/SKILL.md)と、Cargoで固定した[実装](https://github.com/anomalyco/rune/tree/1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba)を参照する。通常ビルドではRuneの既定機能を無効化し、画面検証用の `ui-check` でのみツールとPNGを有効化する。
+
+macOSとLinuxは将来の対象。画面取得、ウィンドウ列挙と入力、グローバル停止キー、セッション監視、文字の正規化、時刻取得、旧レジストリ設定の読み込みをOSごとに切り分ける必要がある。背面入力の可否は各環境で別途確認する。
+
 ## 7. 検証順と出荷条件
+
+[回帰テスト](tests/REGRESSION.md) を参照。旧版の画面配置と機能を固定し、Runeの非表示ランタイムで操作と出力を検証する。
 
 ### バージョン別の検証
 
