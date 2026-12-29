@@ -1,6 +1,6 @@
 # Minecraft Fishing Tool　設計（Rust）
 
-Rust版 2.0.0 の実装仕様。「開始」で直接監視に入り、非AIの字形照合で字幕を読み取る。食いつきの条件だけを部分一致・正規表現で指定できる。実ゲームでの確認手順は [手動テスト項目](MANUAL_TESTS.md) に記載。
+Rust版 2.0.1 の実装仕様。「開始」で直接監視に入り、非AIの字形照合で字幕を読み取る。食いつきの条件だけを部分一致・正規表現で指定できる。実ゲームでの確認手順は [手動テスト項目](MANUAL_TESTS.md) に記載。
 
 **Minecraft Java版を背面に置いたまま、日本語字幕「浮きが沈む」を検出して入力を送り、設定時間後に再度入力して投げ字幕を確認する。** 他のアプリで作業を続けられることを優先する。Windows用の単一EXEで完結させる。
 
@@ -19,6 +19,13 @@ Rust版 2.0.0 の実装仕様。「開始」で直接監視に入り、非AIの�
 | サイズ | ZIPの目標は **9,000,000バイト以下**。配布判定の上限は **19,000,000バイト以下**。EXE単体のサイズも記録する |
 
 ZIPのサイズ目標はアプリ側の基準とする。配布前に[Discordの添付ファイルFAQ](https://support.discord.com/hc/ja/articles/25444343291031)とNitro未加入アカウントでの実際の添付可否を確認する。
+
+### 起動時のRTSS設定
+
+- 通常のGUI起動で、Runeの描画を始める前に1回だけ処理する。EXE名が変わっている場合や、自己診断・初期設定・ライセンス出力・画面検証では処理しない。
+- HKLMに登録されたRTSSのインストール先から `RTSSHooks64.dll` のプロファイルAPIを動的に読み込む。DLLは配布しない。未導入、API非対応、設定値不明、既にオフの場合は保存しない。
+- `MinecraftFishingTool.exe` のプロファイルを読み、`EnableOSD` が1なら0に設定する。保存後に再読込して反映を確認してから `UpdateProfiles` を呼ぶ。GlobalやJavaのプロファイルへの書き込みは行わない。
+- 保存結果が反映されずRTSSが起動中の場合、Program Files配下の登録済みRTSSに限り、利用者の同意を得て同一EXEの `--rtss-profile` をWindowsの管理者権限で実行する。設定専用の処理はGUI・画面取得・ゲーム入力を開始しない。拒否や失敗でも元の権限でGUIの起動を続ける。
 
 ## 2. 利用の流れ
 
@@ -150,7 +157,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 ### 対応OSの範囲
 
-v2.0.0はWindows x64専用。GUIは[Rune公式スキル](https://github.com/anomalyco/rune/blob/dev/skills/rune/SKILL.md)と、Cargoで固定した[実装](https://github.com/anomalyco/rune/tree/1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba)を参照する。通常ビルドではRuneの既定機能を無効化し、画面検証用の `ui-check` でのみツールとPNGを有効化する。
+v2.0.1はWindows x64専用。GUIは[Rune公式スキル](https://github.com/anomalyco/rune/blob/dev/skills/rune/SKILL.md)と、Cargoで固定した[実装](https://github.com/anomalyco/rune/tree/1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba)を参照する。通常ビルドではRuneの既定機能を無効化し、画面検証用の `ui-check` でのみツールとPNGを有効化する。
 
 macOSとLinuxは将来の対象。画面取得、ウィンドウ列挙と入力、グローバル停止キー、セッション監視、文字の正規化、時刻取得、旧レジストリ設定の読み込みをOSごとに切り分ける必要がある。背面入力の可否は各環境で別途確認する。
 
