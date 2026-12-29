@@ -10,6 +10,7 @@ mod input;
 mod matching;
 mod ocr;
 mod platform;
+mod rtss;
 mod settings;
 mod ui;
 fn main() {
@@ -40,6 +41,14 @@ fn main() {
         // or register/send keys.
         let result = crate::ocr::Ocr::new().is_ok() && ui::check_startup();
         std::process::exit(if result { 0 } else { 1 });
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rtss-profile")) {
+        // This mode is limited to the one RTSS profile. Never start the GUI,
+        // capture, input, or a second authorization request from this branch.
+        std::process::exit(rtss::profile_exit_code());
+    }
+    if !rune::is_headless() {
+        rtss::prepare();
     }
     ui::run()
 }
